@@ -263,3 +263,142 @@ test "initializing opaque allocator storage never traces its previous bytes" {
     h.collect();
     try expect(w.lock() == null);
 }
+
+const Factory = struct {
+    n: *Node,
+    pub gc fn choose(self: *const @This(), comptime T: type, alt: *T, use_alt: bool) !?*T {
+        return if (use_alt) alt else self.n;
+    }
+};
+
+gc fn passthrough(comptime T: type, x: T) !T {
+    return x;
+}
+
+gc fn buildResult(node: *Node) !struct { child: ?*Node } {
+    return .{ .child = try passthrough(*Node, node) };
+}
+
+gc fn forward(node: *Node) !*Node {
+    return try passthrough(*Node, node);
+}
+
+gc fn breakBorrow(parent: *Node) !void {
+    const w = gc.currentHeap().weak(parent.next.?);
+    const borrowed = blk: {
+        defer gc.collect();
+        defer parent.next = null;
+        break :blk parent.next.?;
+    };
+    var r = w.lock() orelse return error.LostBreakResult;
+    defer r.release();
+    try expect(r.ptr == borrowed);
+}
+
+gc fn expressions() !void {
+    // gc fn fake() void {}
+    const Helper = struct {
+        fn plain() []const u8 {
+            return "gc fn";
+        }
+    };
+    const text =
+        \\gc fn fake() void {}
+        \\return false;
+    ;
+    try expect(text.len > Helper.plain().len);
+    const @"a node" = try gc.new(Node, .{ .value = 88 });
+    const f = Factory{ .n = @"a node" };
+    const selected = (try f.choose(Node, @"a node", false)) orelse return error.Missing;
+    const answer = try buildResult(try forward(selected));
+    var opt = answer.child;
+    const u = Raw{ .edge = opt.? };
+    const from_case = switch (u) {
+        .edge => |p| p,
+        .empty => return error.Missing,
+    };
+    const from_if = if (opt) |p| p else return error.Missing;
+    try expect(from_case == from_if);
+    while (opt) |p| : (opt = p.next) {
+        gc.collect();
+        try expect(p.value == 88);
+    }
+    const slots = try gc.make(?*Node, 2, null);
+    for (slots, 0..) |_, i| slots[i] = selected;
+    const alias = &slots[1];
+    alias.* = forward(selected) catch return error.Missing;
+    errdefer gc.collect();
+    selected.next = try gc.new(Node, .{ .value = 42 });
+    try breakBorrow(selected);
+    try expect(slots[0] == slots[1]);
+}
+
+test "methods, generics, captures, labeled borrows and aggregate returns" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try expressions();
+    gc.collect();
+    try expect(gc.currentHeap().stats().objects == 0);
+}
+
+gc fn collectionOps() !void {
+    const list = try gc.List(*Node).init();
+    try list.ensureTotalCapacity(12);
+    for (0..6) |i| {
+        try list.append(try gc.new(Node, .{ .value = @intCast(i) }));
+    }
+    gc.currentHeap().startCycle();
+    const a = list.orderedRemove(1);
+    const b = list.swapRemove(2);
+    gc.collect();
+    try expect(a.value == 1 and b.value == 3 and list.get(2).?.value == 5);
+    try expect(list.get(4) == null);
+    const table = try gc.StringMap(*Node).init();
+    const key = try gc.make(u8, 3, 'a');
+    try table.put(key, a);
+    try expect(table.contains("aaa"));
+    try table.put("aaa", b);
+    var it = table.iterator();
+    const entry = it.next().?;
+    try expect(table.count == 1 and entry.value == b and it.next() == null);
+    list.clear();
+    table.clear();
+    try expect(list.len == 0 and table.count == 0 and !table.contains("aaa"));
+}
+
+test "traced removal, reserve, clear, string equality and iteration" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try collectionOps();
+    gc.collect();
+    try expect(gc.currentHeap().stats().objects == 0);
+}
+
+test "tombstones and replacement agree with a bounded key oracle" {
+    try gc.init(std.testing.allocator, .{ .min_heap = 4096 });
+    defer gc.deinit();
+    const table = try gc.Map(u8, u32).init();
+    var oracle: [64]?u32 = @splat(null);
+    var prng = std.Random.DefaultPrng.init(0x15ac);
+    const random = prng.random();
+    for (0..20000) |i| {
+        const key = random.uintLessThan(u8, 64);
+        if (random.boolean()) {
+            const v = random.int(u32);
+            try table.put(key, v);
+            oracle[key] = v;
+        } else {
+            try expect(table.remove(key) == (oracle[key] != null));
+            oracle[key] = null;
+        }
+        if (i % 127 == 0) {
+            gc.collect();
+            var count: usize = 0;
+            for (oracle, 0..) |expected, j| {
+                try expect(table.get(@intCast(j)) == expected);
+                if (expected != null) count += 1;
+            }
+            try expect(count == table.count and table.entries.len <= 128);
+        }
+    }
+}

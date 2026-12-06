@@ -11,7 +11,9 @@ const Edit = struct {
     end: usize,
     text: []const u8,
     priority: u8 = 0,
+    opens_at: usize = 0,
     fn before(_: void, a: Edit, b: Edit) bool {
+        if (a.start == b.start and a.end == b.end and a.opens_at != b.opens_at) return a.opens_at > b.opens_at;
         return a.start < b.start or (a.start == b.start and (a.end < b.end or (a.end == b.end and a.priority < b.priority)));
     }
 };
@@ -40,6 +42,12 @@ const Lower = struct {
     }
     fn insert(l: *Lower, pos: usize, s: []const u8) !void {
         try l.edit(pos, pos, s);
+    }
+    // Close nested wrappers from the inside out, even when their final
+    // token is shared by a capture body, a store and a return.
+    fn close(l: *Lower, node: Index, text: []const u8) !void {
+        try l.insert(l.end(l.t.lastToken(node)), text);
+        l.edits.items[l.edits.items.len - 1].opens_at = l.t.tokenStart(l.t.firstToken(node)) + 1;
     }
     fn diagnostic(l: *Lower, token: u32, message: []const u8) error{InvalidSource} {
         const loc = l.t.tokenLocation(0, token);
@@ -80,11 +88,24 @@ const Lower = struct {
     }
     fn captures(l: *Lower, first: u32, body: Index) !void {
         var buf: [2]Index = undefined;
-        if (l.t.blockStatements(&buf, body) == null) return l.diagnostic(first, "enclose a gc fn capture body in braces");
-        const brace = l.t.nodeMainToken(body);
+        const t = l.t;
+        const block = t.blockStatements(&buf, body) != null;
+        const pos = if (block) l.end(t.nodeMainToken(body)) else t.tokenStart(t.firstToken(body));
+        const statement = switch (t.nodeTag(body)) {
+            .assign, .assign_add, .assign_sub, .assign_mul, .assign_div, .assign_mod, .assign_bit_and, .assign_bit_or, .assign_bit_xor, .assign_shl, .assign_shr, .assign_add_wrap, .assign_sub_wrap, .assign_mul_wrap, .assign_add_sat, .assign_sub_sat, .assign_mul_sat, .assign_shl_sat, .@"return", .@"break", .@"continue" => true,
+            else => false,
+        };
+        const label = try l.fmt("{s}capture{d}", .{ l.prefix, first });
+        const first_edit = l.edits.items.len;
+        if (!block) try l.insert(pos, if (statement) "({ " else try l.fmt("({s}: {{ ", .{label}));
         var tok = first;
-        while (l.t.tokenTag(tok) != .pipe) : (tok += 1) {
-            if (l.t.tokenTag(tok) == .identifier) try l.bind(tok, l.end(brace), body);
+        while (t.tokenTag(tok) != .pipe) : (tok += 1) {
+            if (t.tokenTag(tok) == .identifier) try l.bind(tok, pos, body);
+        }
+        if (!block) {
+            if (!statement) try l.insert(pos, try l.fmt("break :{s} ", .{label}));
+            for (l.edits.items[first_edit..]) |*e| e.priority = 1;
+            try l.close(body, "; })");
         }
     }
     fn bodyNode(l: *Lower, node: Index, result: []const u8) !void {
@@ -136,7 +157,8 @@ const Lower = struct {
             for (call.ast.params) |arg| switch (t.nodeTag(arg)) {
                 .identifier, .field_access, .array_access, .unwrap_optional, .deref => {
                     try l.insert(t.tokenStart(t.firstToken(arg)), rt ++ ".held(");
-                    try l.insert(l.end(t.lastToken(arg)), ")");
+                    l.edits.items[l.edits.items.len - 1].priority = 2;
+                    try l.close(arg, ")");
                 },
                 else => {},
             };
@@ -147,8 +169,19 @@ const Lower = struct {
         if (t.fullSwitchCase(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.target_expr);
         if (t.nodeTag(node) == .@"return" and t.nodeData(node).opt_node.unwrap() != null) {
             try l.insert(l.end(t.nodeMainToken(node)), result);
-            try l.insert(l.end(t.lastToken(node)), ")");
+            try l.close(node, ")");
             return;
+        }
+        if (t.nodeTag(node) == .@"break") {
+            // A borrow must survive defers between evaluation and binding
+            // of a labeled block result, even if it has no named local.
+            if (t.nodeData(node).opt_token_and_opt_node[1].unwrap()) |value| switch (t.nodeTag(value)) {
+                .identifier, .field_access, .array_access, .unwrap_optional, .deref => {
+                    try l.insert(t.tokenStart(t.firstToken(value)), rt ++ ".held(");
+                    try l.close(value, ")");
+                },
+                else => {},
+            };
         }
         const op = switch (t.nodeTag(node)) {
             .assign => ".assign(&(",
@@ -163,7 +196,7 @@ const Lower = struct {
         try l.insert(t.tokenStart(t.firstToken(pair[0])), try std.mem.concat(l.a, u8, &.{ rt, op }));
         l.edits.items[l.edits.items.len - 1].priority = 3;
         try l.edit(t.tokenStart(eq), l.end(eq), "),");
-        try l.insert(l.end(t.lastToken(pair[1])), ")");
+        try l.close(node, ")");
     }
 };
 
@@ -179,6 +212,7 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
         }
         previous = tok;
     }
+    if (marked.count() == 0) return src;
     const t = try Ast.parse(a, src, .zig);
     if (t.errors.len != 0) {
         for (t.errors) |e| {
@@ -189,7 +223,6 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
         }
         return error.InvalidSource;
     }
-    if (marked.count() == 0) return src;
     var prefix: []const u8 = "__zgc_";
     while (std.mem.indexOf(u8, src, prefix) != null) prefix = try std.mem.concat(a, u8, &.{ prefix, "x" });
     var l = Lower{ .a = a, .t = t, .path = path, .prefix = prefix };

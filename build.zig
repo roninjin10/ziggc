@@ -106,3 +106,7 @@ pub fn addSupersetModule(b: *std.Build, dep: *std.Build.Dependency, options: Sup
 pub fn addSupersetExecutable(b: *std.Build, dep: *std.Build.Dependency, name: []const u8, options: SupersetOptions) *std.Build.Step.Compile {
     return b.addExecutable(.{ .name = name, .root_module = addSupersetModule(b, dep, options) });
 }
+
+pub fn addSupersetTest(b: *std.Build, dep: *std.Build.Dependency, options: SupersetOptions) *std.Build.Step.Compile {
+    return b.addTest(.{ .root_module = addSupersetModule(b, dep, options) });
+}

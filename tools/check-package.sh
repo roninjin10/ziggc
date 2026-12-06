@@ -24,6 +24,8 @@ pub fn build(b: *std.Build) void {
     }) });
     const mod = ziggc.addSupersetModule(b, dep, .{.source_dir=b.path("managed"),.root="answer.zgc",.target=target,.optimize=optimize});
     exe.root_module.addImport("answer",mod);
+    const tests = ziggc.addSupersetTest(b, dep, .{.source_dir=b.path("managed"),.root="answer.zgc",.target=target,.optimize=optimize});
+    b.default_step.dependOn(&b.addRunArtifact(tests).step);
     b.default_step.dependOn(&b.addRunArtifact(exe).step);
 }
 ZIG
@@ -31,6 +33,12 @@ mkdir managed
 cat > managed/answer.zgc <<'ZIG'
 const gc = @import("ziggc");
 const multiplier = @import("factor.zig");
+test "managed consumer" {
+    const std = @import("std");
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try std.testing.expectEqual(42, try compute());
+}
 pub gc fn compute() !u64 {
     const n = try gc.new(u64, 21);
     gc.collect();

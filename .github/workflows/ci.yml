@@ -50,6 +50,7 @@ jobs:
           zig build stress -Doptimize=${{ matrix.optimize }}
           zig build bench -Doptimize=${{ matrix.optimize }} -- gc 2048
           zig build bench -Doptimize=${{ matrix.optimize }} -- manual 2048
+          zig build scale -Doptimize=${{ matrix.optimize }} -- gc-bg 4 4096
       - if: matrix.os == 'ubuntu-24.04' && matrix.optimize == 'ReleaseSafe'
         run: |
           zig build

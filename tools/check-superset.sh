@@ -4,7 +4,13 @@ zgc="${1:-zig-out/bin/zgc}"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 # Exercise the identity transform with real stock Zig, including build scripts.
-for f in src/*.zig build.zig examples/*.zig; do
+stdlib="$(zig env | sed -n 's/.*[.]std_dir = "\([^"]*\)".*/\1/p')"
+test -d "$stdlib"
+find "$stdlib" -type f -name '*.zig' -print0 | while IFS= read -r -d '' f; do
+    "$zgc" "$f" "$scratch/stock.zig"
+    cmp "$f" "$scratch/stock.zig"
+done
+for f in src/*.zig build.zig examples/*.zig examples/managed/*.zig tools/*.zig; do
     "$zgc" "$f" "$scratch/stock.zig"
     cmp "$f" "$scratch/stock.zig"
 done

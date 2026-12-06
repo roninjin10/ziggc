@@ -34,3 +34,4 @@ pub const finishTemps = ambient.finishTemps;
 pub const held = ambient.held;
 pub const copy = ambient.copy;
 pub const fill = ambient.fill;
+pub const StringMap = @import("collections.zig").StringMap;
