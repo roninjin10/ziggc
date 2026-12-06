@@ -106,6 +106,7 @@ pub const Heap = struct {
     stopping: bool = false,
     epoch: u64 = 0,
     roots: ?*Cell = null,
+    root_cursor: ?*Cell = null,
     grey: ?*Cell = null,
     sweep_cursor: ?*storage.Span = null,
     pending: ?*storage.Cleanup = null,
@@ -185,6 +186,7 @@ pub const Heap = struct {
         if (h.counters.phase == .mark) h.shade(c);
         c.roots -= 1;
         if (c.roots != 0) return;
+        if (h.root_cursor == c) h.root_cursor = c.root_next;
         if (c.root_prev) |p| p.root_next = c.root_next else h.roots = c.root_next;
         if (c.root_next) |n| n.root_prev = c.root_prev;
         h.counters.rooted_objects -= 1;
@@ -233,8 +235,7 @@ pub const Heap = struct {
     fn begin(h: *Heap) void {
         h.epoch += 1;
         h.counters.phase = .mark;
-        var pos = h.roots;
-        while (pos) |c| : (pos = c.root_next) h.shade(c);
+        h.root_cursor = h.roots;
         h.cond.signal();
     }
     pub fn startCycle(h: *Heap) void {
@@ -263,7 +264,10 @@ pub const Heap = struct {
         for (0..budget) |_| switch (h.counters.phase) {
             .idle => return,
             .mark => {
-                if (h.grey) |c| {
+                if (h.root_cursor) |root| {
+                    h.root_cursor = root.root_next;
+                    h.shade(root);
+                } else if (h.grey) |c| {
                     h.grey = c.grey_next;
                     c.trace.?(c.data(), c.cursor, h.visitor());
                     c.cursor += 1;
@@ -367,12 +371,12 @@ pub const Heap = struct {
         defer h.mutex.unlock();
         const c = try h.newCell(bytes, .of(T), n, tracer(T));
         const ptr: [*]T = @ptrCast(@alignCast(c.data()));
-        @memset(ptr[0..n], initial);
+        if (@sizeOf(T) != 0) @memset(ptr[0..n], initial);
         return .{ .heap = h, .items = ptr[0..n] };
     }
     pub fn create(h: *Heap, comptime T: type, initial: T) !Root(*T) {
         const r = try h.many(T, 1, initial);
-        return .{ .heap = h, .ptr = &r.items[0] };
+        return .{ .heap = h, .ptr = @ptrCast(r.items.ptr) };
     }
 
     /// Detached cleanup has no access to the dead payload. The context must

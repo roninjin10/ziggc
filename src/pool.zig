@@ -147,6 +147,10 @@ pub const Pool = struct {
         p.reserved -= s.memory.len;
         p.slot_metadata -= s.cells.len * @sizeOf(Cell) + @sizeOf(Span);
         p.spans -= 1;
+        if (p.spans == 0) {
+            p.pages.deinit(p.meta);
+            p.pages = .empty;
+        }
         std.heap.page_allocator.rawFree(s.memory, s.alignment, @returnAddress());
         p.meta.free(s.cells);
         p.meta.destroy(s);

@@ -64,7 +64,7 @@ test "deletion and insertion barriers after a black object is scanned" {
     next.release();
     old.release();
     h.startCycle();
-    try eq(gc.Phase.mark, h.step(1));
+    try eq(gc.Phase.mark, h.step(2));
     h.store(&owner.ptr.next, target);
     while (h.step(1) != .idle) {}
     var a = w_old.lock().?;
@@ -85,6 +85,7 @@ test "deleting white child of a grey root marks the old value" {
     const w = child.weak();
     child.release();
     h.startCycle();
+    try eq(gc.Phase.mark, h.step(1));
     h.store(&parent.ptr.next, null);
     while (h.step(1) != .idle) {}
     var x = w.lock().?;
@@ -145,7 +146,7 @@ test "growth policy, unit parsing, and memory limit drive automatic collections"
     try eq(0, h.stats().reserved);
 }
 
-test "allocation during sweep, large alignment, and weak handle address reuse" {
+test "large alignment and weak handle address reuse" {
     var h = manual();
     defer h.deinit();
     var keep = try h.create(u8, 1);
@@ -365,4 +366,56 @@ test "metadata allocation failures unwind small and multi-page allocations" {
         }
     };
     try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
+test "new grey allocation traces its initializer and sweep preserves new slots" {
+    var h = manual();
+    defer h.deinit();
+    var anchor = try h.create(Node, .{ .id = 0 });
+    var roots: [32]gc.SliceRoot(u8) = undefined;
+    for (&roots) |*r| r.* = try h.many(u8, 5000, 1);
+    var old = try h.create(Node, .{ .id = 33 });
+    const old_addr = old.ptr;
+    const w = old.weak();
+    old.release();
+    h.startCycle();
+    var new = try h.create(Node, .{ .id = 11, .next = old_addr });
+    try eq(gc.Phase.mark, h.stats().phase);
+    while (h.step(1) == .mark) {}
+    var same = try h.create(Node, .{ .id = 12 });
+    var big = try h.many(u8, 16000, 3);
+    try eq(gc.Phase.sweep, h.stats().phase);
+    while (h.step(1) != .idle) {}
+    var alive = w.lock().?;
+    try eq(33, alive.ptr.id);
+    try eq(12, same.ptr.id);
+    try eq(3, big.items[1234]);
+    alive.release();
+    anchor.release();
+    new.release();
+    big.release();
+    same.release();
+    for (&roots) |*r| r.release();
+}
+
+test "zero size, empty slices, errors, scalar lookalikes and C pointers" {
+    var h = manual();
+    defer h.deinit();
+    var z = try h.create(void, {});
+    var empty = try h.many(u32, 0, 9);
+    var child = try h.create(u32, 10);
+    const w = child.weak();
+    const T = struct { slot: error{Bad}![2]?[*c]u32, empty: []const u32, bits: usize };
+    var owner = try h.create(T, .{ .slot = .{ null, @as([*c]u32, child.ptr) }, .empty = @as([*]u32, @ptrCast(child.ptr))[0..0], .bits = w.address });
+    child.release();
+    h.collect();
+    try eq(10, (try owner.ptr.slot)[1].?[0]);
+    h.store(&owner.ptr.slot, error.Bad);
+    h.collect();
+    try expect(w.lock() == null);
+    z.release();
+    empty.release();
+    owner.release();
+    h.collect();
+    try eq(0, h.stats().page_index_capacity);
 }

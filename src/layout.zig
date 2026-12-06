@@ -36,6 +36,11 @@ fn hasStaticMap(comptime T: type, comptime offset: usize) bool {
     if (!containsEdges(T)) return true;
     return switch (@typeInfo(T)) {
         .pointer => |p| p.size != .slice and offset % word == 0 and @sizeOf(T) == word,
+        .optional => |o| switch (@typeInfo(o.child)) {
+            .pointer => |p| !p.is_allowzero and (p.size == .one or p.size == .many) and
+                @sizeOf(T) == word and hasStaticMap(o.child, offset),
+            else => false,
+        },
         .array => |a| hasStaticMap(a.child, offset) and (a.len <= 1 or @sizeOf(a.child) % word == 0),
         .@"struct" => |s| blk: {
             if (s.layout == .@"packed") break :blk false;
@@ -50,6 +55,7 @@ fn fill(comptime T: type, comptime offset: usize, bits: anytype) void {
     if (!containsEdges(T)) return;
     switch (@typeInfo(T)) {
         .pointer => bits[(offset / word) / 64] |= @as(u64, 1) << @intCast((offset / word) % 64),
+        .optional => |o| fill(o.child, offset, bits),
         .array => |a| for (0..a.len) |i| fill(a.child, offset + i * @sizeOf(a.child), bits),
         .@"struct" => |s| {
             for (s.fields) |f| if (!f.is_comptime) fill(f.type, offset + @offsetOf(T, f.name), bits);
@@ -61,7 +67,11 @@ fn fill(comptime T: type, comptime offset: usize, bits: anytype) void {
 fn active(comptime T: type, value: T, v: Visitor) void {
     if (comptime !containsEdges(T)) return;
     switch (@typeInfo(T)) {
-        .pointer => |p| v.edge(@intFromPtr(if (p.size == .slice) value.ptr else value)),
+        .pointer => |p| {
+            if (p.size == .slice) {
+                if (value.len != 0) v.edge(@intFromPtr(value.ptr));
+            } else v.edge(@intFromPtr(value));
+        },
         inline .array, .vector => |a| {
             for (0..a.len) |i| active(a.child, value[i], v);
         },
