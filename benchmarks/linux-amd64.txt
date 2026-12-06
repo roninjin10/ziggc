@@ -1,190 +1,224 @@
-Cloudflare Sandbox, 4 vCPU. Runtime revision e4089e1bcd543c9f759fb7d119633f682ee593c2
-Linux 6.18.66-cloudflare-microvm-2026.12.2 x86_64 GNU/Linux
-Model name:                              AMD EPYC
+baseline=1bcba64 runtime=64376edb9802ed6205c8adf944d5408dc4d98c67 Linux x86_64 Cloudflare 4 vCPU
+model name	: AMD EPYC
 0.15.2
 go version go1.26.10 linux/amd64
-trial=1
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=40014679 objects_per_s=4998165 checksum=4999950000 process_hwm_kib=2880
-child_alloc_ns count=100000 p50=50 p95=220 p99=4347 max=93531
-gc_exclusion_ns count=14404 p50=110 p95=190 p99=31638 max=101823
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=72212624 objects_per_s=2769598 checksum=4999950000 process_hwm_kib=2936
-child_alloc_ns count=100000 p50=50 p95=320 p99=5378 max=328353
-gc_exclusion_ns count=13792 p50=150 p95=1693 p99=42554 max=482455
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=6908561 objects_per_s=28949588 checksum=4999950000 process_hwm_kib=2308
-child_alloc_ns count=100000 p50=30 p95=31 p99=40 max=24778
-mode=go transactions=100000 node_bytes=64 elapsed_ns=16859519 objects_per_s=11862734 checksum=4999950000 process_hwm_kib=7476 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=61 p99=160 max=122364
-go_total_pause_per_cycle_ns count=5 p50=74683 p95=112450 p99=112450 max=112450
-trial=2
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=36688346 objects_per_s=5451322 checksum=4999950000 process_hwm_kib=2884
-child_alloc_ns count=100000 p50=40 p95=200 p99=3786 max=89685
-gc_exclusion_ns count=14404 p50=100 p95=160 p99=28884 max=89495
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=67508253 objects_per_s=2962600 checksum=4999950000 process_hwm_kib=2908
-child_alloc_ns count=100000 p50=41 p95=261 p99=5318 max=953922
-gc_exclusion_ns count=13664 p50=151 p95=1071 p99=42874 max=242945
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=6489823 objects_per_s=30817481 checksum=4999950000 process_hwm_kib=2316
-child_alloc_ns count=100000 p50=30 p95=31 p99=40 max=18398
-mode=go transactions=100000 node_bytes=64 elapsed_ns=15601801 objects_per_s=12819032 checksum=4999950000 process_hwm_kib=7116 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=60 p99=170 max=129495
-go_total_pause_per_cycle_ns count=5 p50=65209 p95=101643 p99=101643 max=101643
-trial=3
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=38990041 objects_per_s=5129514 checksum=4999950000 process_hwm_kib=2980
-child_alloc_ns count=100000 p50=40 p95=201 p99=4367 max=90176
-gc_exclusion_ns count=14404 p50=110 p95=180 p99=31477 max=85608
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=76200752 objects_per_s=2624646 checksum=4999950000 process_hwm_kib=3164
-child_alloc_ns count=100000 p50=170 p95=330 p99=5388 max=379980
-gc_exclusion_ns count=13718 p50=180 p95=1702 p99=44707 max=91758
-peak_sampled_requested=270208 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=6584064 objects_per_s=30376375 checksum=4999950000 process_hwm_kib=2304
-child_alloc_ns count=100000 p50=30 p95=31 p99=40 max=18177
-mode=go transactions=100000 node_bytes=64 elapsed_ns=16594812 objects_per_s=12051959 checksum=4999950000 process_hwm_kib=7320 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=61 p99=170 max=118218
-go_total_pause_per_cycle_ns count=5 p50=67991 p95=77717 p99=77717 max=77717
-stream_bytes=2147483648 soft_limit=4194304 warm_peak_rss=4603904 later_peak_rss=4620288 peak_allocated=4128768 peak_mapped=4128768 automatic_cycles=520 end_mapped=0
-
-=== Before/after per-thread span cache, 2026-12-06 UTC ===
-Cloudflare Sandbox, 4 vCPU AMD EPYC, x86_64 Linux 6.18.66-cloudflare-microvm-2026.12.2
-Zig 0.15.2 ReleaseFast, Go 1.26.10 GOMAXPROCS=4. Before = dfbafb5.
-Instrumented rolling window
-trial=1 revision=before
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=40353618 objects_per_s=4956185 checksum=4999950000 process_hwm_kib=2876
-child_alloc_ns count=100000 p50=40 p95=210 p99=4530 max=129040
-gc_exclusion_ns count=14404 p50=110 p95=190 p99=31780 max=110120
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=1 revision=after
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=40372218 objects_per_s=4953901 checksum=4999950000 process_hwm_kib=2868
-child_alloc_ns count=100000 p50=40 p95=210 p99=4790 max=133810
-gc_exclusion_ns count=14340 p50=110 p95=200 p99=33280 max=178190
+trial=1 variant=before
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=41817246 objects_per_s=4782715 checksum=4999950000 process_hwm_kib=2936
+child_alloc_ns count=100000 p50=40 p95=220 p99=4830 max=85750
+gc_exclusion_ns count=14340 p50=111 p95=210 p99=33640 max=76520
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=1 revision=before
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=61979376 objects_per_s=3226879 checksum=4999950000 process_hwm_kib=3068
-child_alloc_ns count=100000 p50=40 p95=289 p99=5210 max=322980
-gc_exclusion_ns count=13687 p50=150 p95=1350 p99=39640 max=77910
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=1 revision=after
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=75682945 objects_per_s=2642603 checksum=4999950000 process_hwm_kib=3152
-child_alloc_ns count=100000 p50=50 p95=330 p99=6380 max=344420
-gc_exclusion_ns count=13601 p50=200 p95=1570 p99=45900 max=90620
+trial=1 variant=after
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=16033804 objects_per_s=12473646 checksum=4999950000 process_hwm_kib=3528
+child_alloc_ns count=100000 p50=40 p95=60 p99=160 max=129351
+gc_exclusion_ns count=125 p50=5270 p95=58910 p99=84100 max=128981
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=1 variant=before
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=80982570 objects_per_s=2469667 checksum=4999950000 process_hwm_kib=3272
+child_alloc_ns count=100000 p50=50 p95=351 p99=6420 max=760590
+gc_exclusion_ns count=13875 p50=160 p95=2220 p99=53180 max=304510
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=1 revision=control
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=8970949 objects_per_s=22294185 checksum=4999950000 process_hwm_kib=2216
-child_alloc_ns count=100000 p50=30 p95=40 p99=40 max=24760
-trial=1 revision=control
-mode=go transactions=100000 node_bytes=64 elapsed_ns=15122499 objects_per_s=13225327 checksum=4999950000 process_hwm_kib=7424 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=60 p99=160 max=91040
-go_total_pause_per_cycle_ns count=5 p50=61900 p95=77200 p99=77200 max=77200
-trial=2 revision=before
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=38257728 objects_per_s=5227701 checksum=4999950000 process_hwm_kib=2912
-child_alloc_ns count=100000 p50=40 p95=210 p99=4189 max=66590
-gc_exclusion_ns count=14404 p50=110 p95=190 p99=30191 max=71740
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=2 revision=after
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=39244838 objects_per_s=5096211 checksum=4999950000 process_hwm_kib=2896
-child_alloc_ns count=100000 p50=40 p95=210 p99=4570 max=108750
-gc_exclusion_ns count=14340 p50=110 p95=190 p99=30740 max=108600
+trial=1 variant=after
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=16718504 objects_per_s=11962792 checksum=4999950000 process_hwm_kib=3544
+child_alloc_ns count=100000 p50=40 p95=60 p99=180 max=74910
+gc_exclusion_ns count=202 p50=5040 p95=44300 p99=95011 max=130860
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=1 variant=before
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=7319446 objects_per_s=27324472 checksum=4999950000 process_hwm_kib=2316
+child_alloc_ns count=100000 p50=30 p95=31 p99=40 max=27471
+trial=1 variant=after
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=7968487 objects_per_s=25098867 checksum=4999950000 process_hwm_kib=2328
+child_alloc_ns count=100000 p50=30 p95=31 p99=40 max=36840
+trial=1 variant=control
+mode=go transactions=100000 node_bytes=64 elapsed_ns=22766049 objects_per_s=8785011 checksum=4999950000 process_hwm_kib=7512 go_version=go1.26.10
+child_alloc_ns count=100000 p50=50 p95=170 p99=200 max=186760
+go_total_pause_per_cycle_ns count=5 p50=77170 p95=322560 p99=322560 max=322560
+trial=1 variant=before
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=32702618 objects_per_s=6115718
+trial=1 variant=after
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=8411787 objects_per_s=23776160
+trial=1 variant=before
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=85503013 objects_per_s=2339098
+trial=1 variant=after
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=7900417 objects_per_s=25315119
+trial=1 variant=before
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=3473033 objects_per_s=57586553
+trial=1 variant=after
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=3707763 objects_per_s=53940880
+trial=1 variant=control
+mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=13267092 objects_per_s=15074893
+trial=1 variant=before
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=190805442 objects_per_s=2096376
+trial=1 variant=after
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=13720402 objects_per_s=29153664
+trial=1 variant=before
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=237173271 objects_per_s=1686530
+trial=1 variant=after
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=31896947 objects_per_s=12540385
+trial=1 variant=before
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=8282067 objects_per_s=48297121
+trial=1 variant=after
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=3164682 objects_per_s=126395005
+trial=1 variant=control
+mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=15415953 objects_per_s=25947147
+trial=1 variant=before
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=568127714 objects_per_s=1408134
+trial=1 variant=after
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=42624677 objects_per_s=18768470
+trial=1 variant=before
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=658553041 objects_per_s=1214784
+trial=1 variant=after
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=48235322 objects_per_s=16585356
+trial=1 variant=before
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=8931287 objects_per_s=89572756
+trial=1 variant=after
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=3674763 objects_per_s=217701114
+trial=1 variant=control
+mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=31074646 objects_per_s=25744460
+trial=2 variant=before
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=52938775 objects_per_s=3777949 checksum=4999950000 process_hwm_kib=2900
+child_alloc_ns count=100000 p50=40 p95=240 p99=5190 max=214141
+gc_exclusion_ns count=14340 p50=120 p95=231 p99=40570 max=125000
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=2 revision=before
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=75091265 objects_per_s=2663425 checksum=4999950000 process_hwm_kib=2992
-child_alloc_ns count=100000 p50=160 p95=330 p99=5370 max=323180
-gc_exclusion_ns count=13665 p50=180 p95=1689 p99=43540 max=94320
-peak_sampled_requested=270208 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=2 revision=after
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=71304776 objects_per_s=2804861 checksum=4999950000 process_hwm_kib=3236
-child_alloc_ns count=100000 p50=40 p95=320 p99=5780 max=395220
-gc_exclusion_ns count=13716 p50=170 p95=1750 p99=44410 max=117880
+trial=2 variant=after
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=13381661 objects_per_s=14945827 checksum=4999950000 process_hwm_kib=3428
+child_alloc_ns count=100000 p50=40 p95=60 p99=140 max=34260
+gc_exclusion_ns count=125 p50=4369 p95=69480 p99=78190 max=87250
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=2 variant=before
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=91428858 objects_per_s=2187493 checksum=4999950000 process_hwm_kib=3188
+child_alloc_ns count=100000 p50=170 p95=360 p99=6780 max=443020
+gc_exclusion_ns count=13681 p50=200 p95=2180 p99=54360 max=137840
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=2 revision=control
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=6523870 objects_per_s=30656650 checksum=4999950000 process_hwm_kib=2312
-child_alloc_ns count=100000 p50=29 p95=31 p99=40 max=32520
-trial=2 revision=control
-mode=go transactions=100000 node_bytes=64 elapsed_ns=15426389 objects_per_s=12964796 checksum=4999950000 process_hwm_kib=7668 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=60 p99=170 max=105690
-go_total_pause_per_cycle_ns count=5 p50=60530 p95=68249 p99=68249 max=68249
-trial=3 revision=before
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=43964777 objects_per_s=4549096 checksum=4999950000 process_hwm_kib=2840
-child_alloc_ns count=100000 p50=50 p95=220 p99=4280 max=1736059
-gc_exclusion_ns count=14404 p50=120 p95=170 p99=33750 max=1735809
-peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=3 revision=after
-mode=gc transactions=100000 node_bytes=64 elapsed_ns=40180297 objects_per_s=4977564 checksum=4999950000 process_hwm_kib=2876
-child_alloc_ns count=100000 p50=40 p95=220 p99=4749 max=132020
-gc_exclusion_ns count=14340 p50=111 p95=200 p99=30930 max=81791
+trial=2 variant=after
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=16186474 objects_per_s=12355995 checksum=4999950000 process_hwm_kib=3532
+child_alloc_ns count=100000 p50=40 p95=70 p99=140 max=59490
+gc_exclusion_ns count=170 p50=5530 p95=64600 p99=102990 max=103680
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=2 variant=before
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=9309308 objects_per_s=21483873 checksum=4999950000 process_hwm_kib=2304
+child_alloc_ns count=100000 p50=30 p95=40 p99=40 max=72371
+trial=2 variant=after
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=7663967 objects_per_s=26096145 checksum=4999950000 process_hwm_kib=2304
+child_alloc_ns count=100000 p50=30 p95=40 p99=40 max=9600
+trial=2 variant=control
+mode=go transactions=100000 node_bytes=64 elapsed_ns=21379938 objects_per_s=9354564 checksum=4999950000 process_hwm_kib=7500 go_version=go1.26.10
+child_alloc_ns count=100000 p50=49 p95=170 p99=200 max=88920
+go_total_pause_per_cycle_ns count=5 p50=81529 p95=143951 p99=143951 max=143951
+trial=2 variant=before
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=41404085 objects_per_s=4830441
+trial=2 variant=after
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=8612357 objects_per_s=23222446
+trial=2 variant=before
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=74670043 objects_per_s=2678450
+trial=2 variant=after
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=8668427 objects_per_s=23072236
+trial=2 variant=before
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=5949105 objects_per_s=33618502
+trial=2 variant=after
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=5913815 objects_per_s=33819116
+trial=2 variant=control
+mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=14974942 objects_per_s=13355644
+trial=2 variant=before
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=218002996 objects_per_s=1834837
+trial=2 variant=after
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=32534418 objects_per_s=12294672
+trial=2 variant=before
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=249327942 objects_per_s=1604312
+trial=2 variant=after
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=33813959 objects_per_s=11829434
+trial=2 variant=before
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=4153713 objects_per_s=96299383
+trial=2 variant=after
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=4665404 objects_per_s=85737483
+trial=2 variant=control
+mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=16350764 objects_per_s=24463688
+trial=2 variant=before
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=694176741 objects_per_s=1152444
+trial=2 variant=after
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=51220223 objects_per_s=15618830
+trial=2 variant=before
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=661024213 objects_per_s=1210243
+trial=2 variant=after
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=49086212 objects_per_s=16297855
+trial=2 variant=before
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=8825648 objects_per_s=90644902
+trial=2 variant=after
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=5486525 objects_per_s=145811784
+trial=2 variant=control
+mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=41848316 objects_per_s=19116659
+trial=3 variant=before
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=52100344 objects_per_s=3838746 checksum=4999950000 process_hwm_kib=2900
+child_alloc_ns count=100000 p50=40 p95=231 p99=5090 max=269720
+gc_exclusion_ns count=14340 p50=120 p95=230 p99=39410 max=269420
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=3 revision=before
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=81309305 objects_per_s=2459743 checksum=4999950000 process_hwm_kib=3016
-child_alloc_ns count=100000 p50=170 p95=340 p99=5990 max=401840
-gc_exclusion_ns count=13591 p50=210 p95=1670 p99=43890 max=114300
-peak_sampled_requested=270208 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
-trial=3 revision=after
-mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=75405095 objects_per_s=2652340 checksum=4999950000 process_hwm_kib=3128
-child_alloc_ns count=100000 p50=150 p95=310 p99=5850 max=373840
-gc_exclusion_ns count=13684 p50=180 p95=1790 p99=46750 max=82820
+trial=3 variant=after
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=16646864 objects_per_s=12014274 checksum=4999950000 process_hwm_kib=3448
+child_alloc_ns count=100000 p50=40 p95=60 p99=180 max=116900
+gc_exclusion_ns count=125 p50=5470 p95=84360 p99=137170 max=172650
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=3 variant=before
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=97532893 objects_per_s=2050590 checksum=4999950000 process_hwm_kib=3172
+child_alloc_ns count=100000 p50=50 p95=350 p99=7250 max=676521
+gc_exclusion_ns count=13782 p50=160 p95=2100 p99=60930 max=220070
 peak_sampled_requested=262272 peak_sampled_mapped=266240 peak_sampled_slot_metadata=408200 cycles=65 end_mapped=0
-trial=3 revision=control
-mode=manual transactions=100000 node_bytes=64 elapsed_ns=6874590 objects_per_s=29092644 checksum=4999950000 process_hwm_kib=2272
-child_alloc_ns count=100000 p50=30 p95=30 p99=40 max=54070
-trial=3 revision=control
-mode=go transactions=100000 node_bytes=64 elapsed_ns=15522599 objects_per_s=12884440 checksum=4999950000 process_hwm_kib=7452 go_version=go1.26.10
-child_alloc_ns count=100000 p50=40 p95=60 p99=90 max=85790
-go_total_pause_per_cycle_ns count=5 p50=67090 p95=73530 p99=73530 max=73530
-
-Shared heap scaling
-trial=1 revision=before mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=33752818 objects_per_s=5925431
-trial=1 revision=after mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=34124478 objects_per_s=5860895
-trial=1 revision=before mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=54443737 objects_per_s=3673517
-trial=1 revision=after mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=68125546 objects_per_s=2935756
-trial=1 revision=control mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=4195190 objects_per_s=47673645
-trial=1 revision=control mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=8972539 objects_per_s=22290234
-trial=1 revision=before mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=309712801 objects_per_s=1291519
-trial=1 revision=after mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=183694930 objects_per_s=2177523
-trial=1 revision=before mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=422191995 objects_per_s=947436
-trial=1 revision=after mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=267793754 objects_per_s=1493686
-trial=1 revision=control mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=7173930 objects_per_s=55757443
-trial=1 revision=control mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=13126329 objects_per_s=30473104
-trial=1 revision=before mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=926181914 objects_per_s=863761
-trial=1 revision=after mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=616381724 objects_per_s=1297897
-trial=1 revision=before mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=879016487 objects_per_s=910108
-trial=1 revision=after mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=625166143 objects_per_s=1279659
-trial=1 revision=control mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=11049579 objects_per_s=72400948
-trial=1 revision=control mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=31077068 objects_per_s=25742454
-trial=2 revision=before mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=32365008 objects_per_s=6179513
-trial=2 revision=after mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=34424628 objects_per_s=5809794
-trial=2 revision=before mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=70049416 objects_per_s=2855127
-trial=2 revision=after mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=59519856 objects_per_s=3360223
-trial=2 revision=control mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=2820040 objects_per_s=70920979
-trial=2 revision=control mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=8708889 objects_per_s=22965041
-trial=2 revision=before mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=341666650 objects_per_s=1170731
-trial=2 revision=after mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=202869507 objects_per_s=1971710
-trial=2 revision=before mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=403899896 objects_per_s=990344
-trial=2 revision=after mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=297374993 objects_per_s=1345103
-trial=2 revision=control mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=8072679 objects_per_s=49549845
-trial=2 revision=control mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=17053899 objects_per_s=23455046
-trial=2 revision=before mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=946513104 objects_per_s=845207
-trial=2 revision=after mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=605613284 objects_per_s=1320974
-trial=2 revision=before mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=981216582 objects_per_s=815314
-trial=2 revision=after mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=660581501 objects_per_s=1211054
-trial=2 revision=control mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=6992700 objects_per_s=114405022
-trial=2 revision=control mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=27986278 objects_per_s=28585437
-trial=3 revision=before mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=34065838 objects_per_s=5870984
-trial=3 revision=after mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=34939878 objects_per_s=5724118
-trial=3 revision=before mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=58114216 objects_per_s=3441498
-trial=3 revision=after mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=63708526 objects_per_s=3139297
-trial=3 revision=control mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=2618890 objects_per_s=76368232
-trial=3 revision=control mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=10381529 objects_per_s=19264984
-trial=3 revision=before mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=327172151 objects_per_s=1222597
-trial=3 revision=after mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=210518357 objects_per_s=1900071
-trial=3 revision=before mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=402355746 objects_per_s=994145
-trial=3 revision=after mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=283050903 objects_per_s=1413173
-trial=3 revision=control mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=2644160 objects_per_s=151276775
-trial=3 revision=control mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=15496109 objects_per_s=25812931
-trial=3 revision=before mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=817030331 objects_per_s=979155
-trial=3 revision=after mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=541831698 objects_per_s=1476473
-trial=3 revision=before mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=820000721 objects_per_s=975608
-trial=3 revision=after mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=543871837 objects_per_s=1470934
-trial=3 revision=control mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=6735050 objects_per_s=118781597
-trial=3 revision=control mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=33033518 objects_per_s=24217826
+trial=3 variant=after
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=18279726 objects_per_s=10941083 checksum=4999950000 process_hwm_kib=3584
+child_alloc_ns count=100000 p50=40 p95=60 p99=180 max=159530
+gc_exclusion_ns count=194 p50=5100 p95=69911 p99=136411 max=149700
+peak_sampled_requested=524416 peak_sampled_mapped=536576 peak_sampled_slot_metadata=826872 cycles=28 end_mapped=0
+trial=3 variant=before
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=8050867 objects_per_s=24842044 checksum=4999950000 process_hwm_kib=2304
+child_alloc_ns count=100000 p50=30 p95=40 p99=50 max=20631
+trial=3 variant=after
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=9012258 objects_per_s=22191996 checksum=4999950000 process_hwm_kib=2228
+child_alloc_ns count=100000 p50=30 p95=40 p99=40 max=37700
+trial=3 variant=control
+mode=go transactions=100000 node_bytes=64 elapsed_ns=22317079 objects_per_s=8961746 checksum=4999950000 process_hwm_kib=7644 go_version=go1.26.10
+child_alloc_ns count=100000 p50=50 p95=80 p99=210 max=252050
+go_total_pause_per_cycle_ns count=5 p50=74610 p95=176511 p99=176511 max=176511
+trial=3 variant=before
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=52414575 objects_per_s=3815732
+trial=3 variant=after
+mode=gc mutators=1 pairs_per_thread=100000 elapsed_ns=13096601 objects_per_s=15271137
+trial=3 variant=before
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=66839717 objects_per_s=2992232
+trial=3 variant=after
+mode=gc-bg mutators=1 pairs_per_thread=100000 elapsed_ns=10451839 objects_per_s=19135388
+trial=3 variant=before
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=4012143 objects_per_s=49848671
+trial=3 variant=after
+mode=manual mutators=1 pairs_per_thread=100000 elapsed_ns=4661284 objects_per_s=42906632
+trial=3 variant=control
+mode=go mutators=1 pairs_per_thread=100000 elapsed_ns=13328121 objects_per_s=15005866
+trial=3 variant=before
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=252509385 objects_per_s=1584099
+trial=3 variant=after
+mode=gc mutators=2 pairs_per_thread=100000 elapsed_ns=24308171 objects_per_s=16455372
+trial=3 variant=before
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=303015828 objects_per_s=1320063
+trial=3 variant=after
+mode=gc-bg mutators=2 pairs_per_thread=100000 elapsed_ns=26423793 objects_per_s=15137872
+trial=3 variant=before
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=7993647 objects_per_s=50039737
+trial=3 variant=after
+mode=manual mutators=2 pairs_per_thread=100000 elapsed_ns=3393363 objects_per_s=117877161
+trial=3 variant=control
+mode=go mutators=2 pairs_per_thread=100000 elapsed_ns=14399952 objects_per_s=27777870
+trial=3 variant=before
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=697412084 objects_per_s=1147097
+trial=3 variant=after
+mode=gc mutators=4 pairs_per_thread=100000 elapsed_ns=46987540 objects_per_s=17025790
+trial=3 variant=before
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=746874616 objects_per_s=1071130
+trial=3 variant=after
+mode=gc-bg mutators=4 pairs_per_thread=100000 elapsed_ns=51278294 objects_per_s=15601143
+trial=3 variant=before
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=8299838 objects_per_s=96387423
+trial=3 variant=after
+mode=manual mutators=4 pairs_per_thread=100000 elapsed_ns=4390954 objects_per_s=182192753
+trial=3 variant=control
+mode=go mutators=4 pairs_per_thread=100000 elapsed_ns=32278228 objects_per_s=24784507
+before churn
+stream_bytes=2147483648 soft_limit=4194304 warm_peak_rss=4599808 later_peak_rss=4616192 peak_allocated=4128768 peak_mapped=4128768 automatic_cycles=520 end_mapped=0
+after churn
+stream_bytes=2147483648 soft_limit=4194304 warm_peak_rss=5152768 later_peak_rss=5185536 peak_allocated=4685824 peak_mapped=4685824 automatic_cycles=521 end_mapped=0

@@ -9,7 +9,7 @@ Use Zig 0.15.2 and import the package module named `ziggc`. The downstream smoke
 
 ## Managed source modules
 
-Use `addSupersetModule` or `addSupersetExecutable` with a source directory and a relative root. Initialize the ambient heap in a plain function and call a `gc fn` for managed work. Use native pointer results from `gc.new` and slices from `gc.make`. Write normal field, index and dereference assignments. Use `gc.List(T)` and `gc.Map(K,V)` for dynamic collections with traced keys or elements. [Language guide](docs/superset.md)
+Use `addSupersetModule`, `addSupersetTest` or `addSupersetExecutable` with a source directory and a relative root. Initialize the ambient heap in a plain function and call a `gc fn` for managed work. Use native pointer results from `gc.new` and slices from `gc.make`. Write normal field, index and dereference assignments. Use `gc.List(T)` and `gc.Map(K,V)` for dynamic collections with traced keys or elements. [Language guide](docs/superset.md)
 
 ## Explicit roots in stock Zig
 
@@ -21,6 +21,6 @@ Use `addSupersetModule` or `addSupersetExecutable` with a source directory and a
 
 ## Changing the collector
 
-Trace-layout changes belong in `src/layout.zig`, slot/page ownership in `src/pool.zig`, and synchronization, roots and pacing in `src/heap.zig`. Keep cache-local allocation idle-only. Revoke leases before the root snapshot, publish before cross-thread lookup and detach registrations on worker exit. Preserve atomic root publication, old/new shading, incremental root cursor on unlink, sweep-phase weak rejection and slot-generation check. [Invariants and failure modes](ARCHITECTURE.md)
+Trace-layout changes belong in `src/layout.zig`, slot/page ownership in `src/pool.zig`, and synchronization, roots and pacing in `src/heap.zig`. Revoke leases before the root snapshot and at mark termination. Recheck grey work, mark new sweep allocations and revoke each swept span before reclaiming it. Publish before cross-thread lookup and detach registrations on worker exit. Preserve atomic root publication, old/new shading, incremental root cursor on unlink, sweep-phase weak rejection and slot-generation check. [Invariants and failure modes](ARCHITECTURE.md)
 
 Run `zig build test example stress -Doptimize=ReleaseSafe`. Run `zig build test -Dtsan` for synchronization changes. Run `bash tools/check-package.sh` for build or package changes. Replay graph mutations with `ZIGGC_TEST_SEED=42 zig build test`. For changes to pacing or span layout, run both GC benchmark modes and compare the same workload, build mode and percentile definition. [Measurement method](BENCHMARKS.md)

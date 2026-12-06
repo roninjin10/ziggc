@@ -96,7 +96,7 @@ The JSON example uses a normal `ArenaAllocator` backed by the GC allocator and c
 
 ## Pacing and concurrency
 
-Passing `try gc.Options.fromEnv()` reads `GOGC` and `GOMEMLIMIT`. Defaults are 100 percent growth, a 256 KiB minimum heap goal, and an unlimited soft memory budget. `GOGC=off` disables the growth trigger. `GOMEMLIMIT` accepts bytes or a `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix. A memory limit can start a collection even with growth disabled. An application can also pass explicit options to `Heap.init`.
+Passing `try gc.Options.fromEnv()` reads `GOGC` and `GOMEMLIMIT`. Defaults are 100 percent growth, a 512 KiB minimum heap goal per registered mutator (at least one), and an unlimited soft memory budget. `GOGC=off` disables the growth trigger. `GOMEMLIMIT` accepts bytes or a `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix. A memory limit can start a collection even with growth disabled. An application can also pass explicit options to `Heap.init`.
 
 Allocating threads assist active collections. `try heap.startBackground()` adds a worker that advances the same mark and sweep queues. `startCycle()` and `step(units)` expose deterministic scheduling. `collect()` finishes a cycle whose root scan begins after the call starts. `stats()` reports phase, goals, occupied bytes, rooted objects, spans, mapped bytes, slot metadata and collection totals.
 
@@ -108,7 +108,7 @@ heap.attachThread(&cache);
 defer cache.detach();
 ```
 
-Small allocations during idle phases use thread-owned span slots. Refills take the heap mutex. A cycle revokes leases before taking its root snapshot. Unregistered clients keep the synchronized API. Use `heap.store` in stock Zig for changes to traced data. [Architecture](ARCHITECTURE.md)
+Small allocations use thread-owned span slots in all phases. Refills take the heap mutex. The initial handle releases its root with an atomic bitmap update. A cycle revokes leases before taking its root snapshot. Automatic cycles can reuse empty small spans. An explicit collection returns unused mappings. Unregistered clients keep the synchronized API. Use `heap.store` in stock Zig for changes to traced data. [Architecture](ARCHITECTURE.md)
 
 ## Verify and measure
 
@@ -121,4 +121,4 @@ zig build bench -Doptimize=ReleaseFast -- gc-bg 100000
 zig build bench -Doptimize=ReleaseFast -- manual 100000
 ```
 
-The four-mutator shared-heap benchmark reached **1.32 million objects/s** with per-thread caches, up from **0.86 million** on the previous implementation. The instrumented single-mutator benchmark measured **4.98 million** with caches and **4.96 million** before. [Method, controls and all thread counts](BENCHMARKS.md) · [Raw trials](benchmarks/linux-amd64.txt)
+See [Linux measurements](BENCHMARKS.md) for throughput, collector exclusion, memory use and [raw observations](benchmarks/linux-amd64.txt).
