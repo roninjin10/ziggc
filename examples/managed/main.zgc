@@ -1,0 +1,22 @@
+const gc = @import("ziggc");
+const std = @import("std");
+const graph = @import("graphs");
+const helper = @import("helper.zig");
+
+const Sample = extern struct { value: i64 };
+extern fn remember(*const Sample) void;
+extern fn read_and_forget() i64;
+
+gc fn demo() !void {
+    const node = try graph.pair(21);
+    const sample = try gc.new(Sample, .{ .value = helper.twice(node.value) });
+    remember(sample);
+    gc.collect();
+    if (read_and_forget() != 42) return error.BadBorrow;
+}
+
+pub fn main() !void {
+    try gc.init(std.heap.smp_allocator, .{});
+    defer gc.deinit();
+    try demo();
+}

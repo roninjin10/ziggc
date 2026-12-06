@@ -46,6 +46,9 @@ fn run(comptime managed: bool, n: usize, worker: bool) !void {
     defer alloc.free(pauses.values);
     var h = gc.Heap.init(alloc, .{ .pause_observer = .{ .context = &pauses, .record = Samples.pause } });
     defer h.deinit();
+    var cache: gc.MCache = undefined;
+    if (managed) h.attachThread(&cache);
+    defer if (managed) cache.detach();
     if (worker) try h.startBackground();
     const Ref = if (managed) gc.Root(*Node) else *Node;
     var ring: [window]?Ref = @splat(null);

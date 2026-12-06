@@ -78,7 +78,7 @@ pub fn Weak(comptime P: type) type {
             const h = w.heap;
             h.mutex.lock();
             defer h.mutex.unlock();
-            const cell = h.pool.find(w.address) orelse return null;
+            const cell = h.find(w.address) orelse return null;
             if (cell.serial != w.serial or !h.accessible(cell)) return null;
             h.retain(cell);
             return .{ .heap = h, .ptr = @ptrFromInt(w.address) };
@@ -97,9 +97,105 @@ pub fn SliceRoot(comptime T: type) type {
     };
 }
 
+const Lease = struct {
+    span: ?*storage.Span = null,
+    free: u64 = 0,
+    pending: u64 = 0,
+    released: u64 = 0,
+    serial_base: u64 = 0,
+};
+
+threadlocal var local_cache: ?*MCache = null;
+
+/// A registration is thread-affine. Install one in the worker entry point and
+/// defer detach before that stack frame exits. The collector never follows TLS.
+pub const MCache = struct {
+    heap: *Heap,
+    lock: std.Thread.Mutex = .{},
+    leases: [storage.classes]Lease = @splat(.{}),
+    next: ?*MCache = null,
+    hits: usize = 0,
+
+    pub fn detach(c: *MCache) void {
+        std.debug.assert(local_cache == c);
+        const h = c.heap;
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        c.sync(true);
+        var link = &h.caches;
+        while (link.* != c) link = &link.*.?.next;
+        link.* = c.next;
+        local_cache = null;
+    }
+
+    // Caller owns the cache lock. Only the owning mutator initializes payloads.
+    fn take(c: *MCache, class: usize, comptime T: type, n: usize, bytes: usize, initial: T) ?SliceRoot(T) {
+        const lease = &c.leases[class];
+        if (lease.free == 0) return null;
+        const index: u6 = @intCast(@ctz(lease.free));
+        const span = lease.span.?;
+        const cell = &span.cells[index];
+        cell.* = .{ .span = span, .index = index, .bytes = bytes, .count = n, .serial = lease.serial_base + index, .trace = Heap.tracer(T) };
+        const ptr: [*]T = @ptrCast(@alignCast(cell.data()));
+        if (@sizeOf(T) != 0) @memset(ptr[0..n], initial);
+        lease.free &= lease.free - 1;
+        lease.pending |= cell.bit();
+        return .{ .heap = c.heap, .items = ptr[0..n] };
+    }
+
+    // Before publication a new cell has exactly one allocation root. Pin,
+    // weak, and cross-thread access all publish first. A release by the
+    // allocating thread can therefore cancel that root locally.
+    fn releasePending(c: *MCache, address: usize) bool {
+        c.lock.lock();
+        defer c.lock.unlock();
+        for (&c.leases) |*lease| {
+            if (lease.pending == 0) continue;
+            const s = lease.span.?;
+            const offset = address -% @intFromPtr(s.memory.ptr);
+            if (offset >= storage.page) continue;
+            const bit = @as(u64, 1) << @intCast(offset / s.stride);
+            if (lease.pending & bit == 0) return false;
+            std.debug.assert(lease.released & bit == 0);
+            lease.released |= bit;
+            return true;
+        }
+        return false;
+    }
+
+    // Lock order is heap, then cache. Published cells and roots subsequently
+    // follow the ordinary heap protocol, even if another thread owns a handle.
+    fn publish(c: *MCache, lease: *Lease, revoke: bool) void {
+        const s = lease.span orelse return;
+        const h = c.heap;
+        var bits = lease.pending;
+        s.allocated |= bits;
+        s.marked &= ~bits;
+        while (bits != 0) : (bits &= bits - 1) {
+            const cell = &s.cells[@ctz(bits)];
+            h.counters.bytes += cell.bytes;
+            h.counters.objects += 1;
+            h.counters.allocations += 1;
+            if (lease.released & cell.bit() == 0) h.retain(cell);
+        }
+        lease.pending = 0;
+        lease.released = 0;
+        if (revoke) {
+            h.pool.returnLease(s);
+            lease.* = .{};
+        }
+    }
+    fn sync(c: *MCache, revoke: bool) void {
+        c.lock.lock();
+        defer c.lock.unlock();
+        for (&c.leases) |*lease| c.publish(lease, revoke);
+    }
+};
+
 pub const Heap = struct {
     pool: storage.Pool,
     options: Options,
+    caches: ?*MCache = null,
     mutex: std.Thread.Mutex = .{},
     cond: std.Thread.Condition = .{},
     worker: ?std.Thread = null,
@@ -117,6 +213,8 @@ pub const Heap = struct {
     }
     pub fn deinit(h: *Heap) void {
         h.stopBackground();
+        if (local_cache) |c| if (c.heap == h) c.detach();
+        std.debug.assert(h.caches == null);
         while (h.pool.head) |s| {
             var bits = s.allocated;
             while (bits != 0) : (bits &= bits - 1) h.queueCleanup(&s.cells[@ctz(bits)]);
@@ -127,6 +225,31 @@ pub const Heap = struct {
         h.* = undefined;
     }
 
+    pub fn attachThread(h: *Heap, cache: *MCache) void {
+        if (local_cache != null) @panic("thread already has a GC allocation cache");
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        cache.* = .{ .heap = h, .next = h.caches };
+        h.caches = cache;
+        local_cache = cache;
+    }
+
+    fn syncCaches(h: *Heap, revoke: bool) void {
+        var p = h.caches;
+        while (p) |c| : (p = c.next) c.sync(revoke);
+    }
+
+    fn find(h: *Heap, address: usize) ?*Cell {
+        const span = h.pool.pages.get(address / storage.page) orelse return null;
+        if (span.lease_owner) |owner| {
+            const cache: *MCache = @ptrCast(@alignCast(owner));
+            cache.lock.lock();
+            cache.publish(&cache.leases[span.class.?], false);
+            cache.lock.unlock();
+        }
+        return storage.Pool.findIn(span, address);
+    }
+
     fn goal(h: *Heap) usize {
         const pct = h.options.growth_percent orelse return std.math.maxInt(usize);
         const growth = @as(u128, h.counters.last_live) * pct / 100;
@@ -135,6 +258,7 @@ pub const Heap = struct {
     pub fn stats(h: *Heap) Stats {
         h.mutex.lock();
         defer h.mutex.unlock();
+        h.syncCaches(false);
         var s = h.counters;
         s.goal = h.goal();
         s.reserved = h.pool.reserved;
@@ -158,7 +282,7 @@ pub const Heap = struct {
     }
     fn visit(ctx: *anyopaque, address: usize) void {
         const h: *Heap = @ptrCast(@alignCast(ctx));
-        if (h.pool.find(address)) |c| h.shade(c);
+        if (h.find(address)) |c| h.shade(c);
     }
     fn visitor(h: *Heap) layout.Visitor {
         return .{ .context = h, .visit = visit };
@@ -178,10 +302,11 @@ pub const Heap = struct {
         c.roots += 1;
         if (h.counters.phase == .mark) h.shade(c);
     }
-    fn drop(h: *Heap, address: usize) void {
+    pub fn drop(h: *Heap, address: usize) void {
+        if (local_cache) |c| if (c.heap == h and c.releasePending(address)) return;
         h.mutex.lock();
         defer h.mutex.unlock();
-        const c = h.pool.find(address) orelse @panic("invalid GC root");
+        const c = h.find(address) orelse @panic("invalid GC root");
         std.debug.assert(c.roots > 0);
         if (h.counters.phase == .mark) h.shade(c);
         c.roots -= 1;
@@ -194,7 +319,7 @@ pub const Heap = struct {
     pub fn pin(h: *Heap, ptr: anytype) ?Root(@TypeOf(ptr)) {
         h.mutex.lock();
         defer h.mutex.unlock();
-        const c = h.pool.find(@intFromPtr(ptr)) orelse return null;
+        const c = h.find(@intFromPtr(ptr)) orelse return null;
         if (!h.accessible(c)) return null;
         h.retain(c);
         return .{ .heap = h, .ptr = ptr };
@@ -203,7 +328,7 @@ pub const Heap = struct {
         h.mutex.lock();
         defer h.mutex.unlock();
         const address = @intFromPtr(ptr);
-        const c = h.pool.find(address) orelse @panic("weak expects a live GC pointer");
+        const c = h.find(address) orelse @panic("weak expects a live GC pointer");
         return .{ .heap = h, .address = address, .serial = c.serial };
     }
 
@@ -213,7 +338,7 @@ pub const Heap = struct {
         h.mutex.lock();
         defer h.mutex.unlock();
         const ptr = field.* orelse return null;
-        const c = h.pool.find(@intFromPtr(ptr)) orelse return null;
+        const c = h.find(@intFromPtr(ptr)) orelse return null;
         if (!h.accessible(c)) return null;
         h.retain(c);
         return .{ .heap = h, .ptr = ptr };
@@ -232,7 +357,55 @@ pub const Heap = struct {
         dest.* = value;
     }
 
+    /// Classify and update under the same mutex as the marker. Unmanaged
+    /// destinations may be uninitialized, so never read their previous bits.
+    pub fn assign(h: *Heap, dest: anytype, value: @TypeOf(dest.*)) bool {
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        // Opaque allocator buffers can contain uninitialized bytes. They
+        // have no outgoing collector edges even when viewed through a cast.
+        const managed = if (h.find(@intFromPtr(dest))) |c| c.trace != null else false;
+        if (managed and h.counters.phase == .mark) {
+            const old = dest.*;
+            layout.Layout(@TypeOf(value)).trace(&old, h.visitor());
+            layout.Layout(@TypeOf(value)).trace(&value, h.visitor());
+        }
+        dest.* = value;
+        return managed;
+    }
+
+    /// A typed allocation with an initially empty initialized prefix.
+    pub fn listBuffer(h: *Heap, comptime T: type, capacity: usize) !SliceRoot(T) {
+        const bytes = std.math.mul(usize, capacity, @sizeOf(T)) catch return error.OutOfMemory;
+        h.assist(bytes);
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        const cell = try h.newCell(bytes, .of(T), 0, tracer(T));
+        const ptr: [*]T = @ptrCast(@alignCast(cell.data()));
+        return .{ .heap = h, .items = ptr[0..capacity] };
+    }
+
+    pub fn appendElement(h: *Heap, comptime T: type, buf: []T, value: T) void {
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        const c = h.find(@intFromPtr(buf.ptr)).?;
+        std.debug.assert(c.count < buf.len);
+        if (h.counters.phase == .mark) layout.Layout(T).trace(&value, h.visitor());
+        buf[c.count] = value;
+        c.count += 1;
+    }
+    pub fn popElement(h: *Heap, comptime T: type, buf: []T) T {
+        h.mutex.lock();
+        defer h.mutex.unlock();
+        const c = h.find(@intFromPtr(buf.ptr)).?;
+        c.count -= 1;
+        const value = buf[c.count];
+        if (h.counters.phase == .mark) layout.Layout(T).trace(&value, h.visitor());
+        return value;
+    }
+
     fn begin(h: *Heap) void {
+        h.syncCaches(true);
         h.epoch += 1;
         h.counters.phase = .mark;
         h.root_cursor = h.roots;
@@ -269,6 +442,7 @@ pub const Heap = struct {
                     h.shade(root);
                 } else if (h.grey) |c| {
                     h.grey = c.grey_next;
+                    if (c.cursor >= c.count) continue;
                     c.trace.?(c.data(), c.cursor, h.visitor());
                     c.cursor += 1;
                     if (c.cursor < c.count) h.greyPush(c);
@@ -366,9 +540,37 @@ pub const Heap = struct {
     }
     pub fn many(h: *Heap, comptime T: type, n: usize, initial: T) !SliceRoot(T) {
         const bytes = std.math.mul(usize, n, @sizeOf(T)) catch return error.OutOfMemory;
+        const class = storage.Pool.sizeClass(bytes, .of(T));
+        const cache = if (local_cache) |c| if (c.heap == h) c else null else null;
+        if (cache) |c| if (class) |k| {
+            c.lock.lock();
+            const result = c.take(k, T, n, bytes, initial);
+            const exhausted = c.leases[k].span != null;
+            if (result != null) c.hits += 1;
+            c.lock.unlock();
+            if (result) |r| return r;
+            if (exhausted) {
+                h.mutex.lock();
+                c.lock.lock();
+                c.publish(&c.leases[k], true);
+                c.lock.unlock();
+                h.mutex.unlock();
+            }
+        };
         h.assist(bytes);
         h.mutex.lock();
         defer h.mutex.unlock();
+        if (h.counters.phase == .idle) {
+            if (cache) |c| if (class) |k| {
+                const span = try h.pool.lease(k, c);
+                const serial = std.math.add(u64, h.pool.serial, 64) catch @panic("GC generation counter exhausted");
+                c.lock.lock();
+                defer c.lock.unlock();
+                c.leases[k] = .{ .span = span, .free = span.valid & ~span.allocated, .serial_base = h.pool.serial + 1 };
+                h.pool.serial = serial;
+                return c.take(k, T, n, bytes, initial).?;
+            };
+        }
         const c = try h.newCell(bytes, .of(T), n, tracer(T));
         const ptr: [*]T = @ptrCast(@alignCast(c.data()));
         if (@sizeOf(T) != 0) @memset(ptr[0..n], initial);
@@ -384,7 +586,7 @@ pub const Heap = struct {
     pub fn onCleanup(h: *Heap, ptr: anytype, context: *anyopaque, run: *const fn (*anyopaque) void) !void {
         h.mutex.lock();
         defer h.mutex.unlock();
-        const c = h.pool.find(@intFromPtr(ptr)) orelse return error.UnknownObject;
+        const c = h.find(@intFromPtr(ptr)) orelse return error.UnknownObject;
         if (!h.accessible(c)) return error.UnknownObject;
         if (c.cleanup != null) return error.AlreadyRegistered;
         const f = try h.pool.meta.create(storage.Cleanup);
@@ -404,7 +606,7 @@ pub const Heap = struct {
         const h: *Heap = @ptrCast(@alignCast(ctx));
         h.mutex.lock();
         defer h.mutex.unlock();
-        const c = h.pool.find(@intFromPtr(buf.ptr)).?;
+        const c = h.find(@intFromPtr(buf.ptr)).?;
         if (len > c.span.stride) return false;
         h.counters.bytes = h.counters.bytes - c.bytes + len;
         c.bytes = len;

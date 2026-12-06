@@ -4,7 +4,7 @@ const std = @import("std");
 const Visitor = @import("layout.zig").Visitor;
 pub const page = 4096;
 const smallest = 64;
-const classes = 6; // 64, 128, 256, 512, 1024, 2048
+pub const classes = 6; // 64, 128, 256, 512, 1024, 2048
 pub const Trace = *const fn ([*]u8, usize, Visitor) void;
 pub const Cleanup = struct {
     context: *anyopaque,
@@ -41,6 +41,7 @@ pub const Span = struct {
     cells: []Cell,
     class: ?usize,
     valid: u64,
+    lease_owner: ?*anyopaque = null,
     allocated: u64 = 0,
     marked: u64 = 0,
     epoch: u64 = 0,
@@ -107,6 +108,25 @@ pub const Pool = struct {
         return s;
     }
 
+    pub fn sizeClass(bytes: usize, alignment: std.mem.Alignment) ?usize {
+        const size = @max(smallest, bytes, alignment.toByteUnits());
+        if (size > page / 2) return null;
+        return std.math.log2_int(usize, std.math.ceilPowerOfTwoAssert(usize, size) / smallest);
+    }
+
+    pub fn lease(p: *Pool, class: usize, owner: *anyopaque) !*Span {
+        const stride = @as(usize, smallest) << @intCast(class);
+        const s = p.available[class] orelse try p.newSpan(stride, .fromByteUnits(stride), class);
+        p.unlinkFree(s);
+        s.lease_owner = owner;
+        return s;
+    }
+
+    pub fn returnLease(p: *Pool, s: *Span) void {
+        s.lease_owner = null;
+        if (s.allocated != s.valid) p.linkFree(s);
+    }
+
     pub fn alloc(p: *Pool, bytes: usize, alignment: std.mem.Alignment, count: usize, trace: ?Trace) !*Cell {
         const size = @max(smallest, bytes, alignment.toByteUnits());
         const s = if (size <= page / 2) blk: {
@@ -126,7 +146,9 @@ pub const Pool = struct {
     }
 
     pub fn find(p: *Pool, address: usize) ?*Cell {
-        const s = p.pages.get(address / page) orelse return null;
+        return findIn(p.pages.get(address / page) orelse return null, address);
+    }
+    pub fn findIn(s: *Span, address: usize) ?*Cell {
         const offset = address - @intFromPtr(s.memory.ptr);
         const i = offset / s.stride;
         if (i >= s.cells.len or s.allocated & (@as(u64, 1) << @intCast(i)) == 0) return null;

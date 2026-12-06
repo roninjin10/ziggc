@@ -1,15 +1,46 @@
 # ziggc
 
-A non-moving, incremental garbage collector for stock Zig. Allocate ordinary structs, pass ordinary pointers to Zig or C, and let the collector reclaim unreachable graphs, including cycles. The application explicitly roots values it wants to keep and uses a write barrier to change traced fields.
+Write ordinary Zig types, build a cycle with a field assignment, and keep it alive in a list or map. In a `.zgc` module, `gc fn` gives each call an exact shadow-root frame and inserts typed write barriers. A plain `.zig` module can use the same heap with explicit handles. Both compile with stock Zig **0.15.2**.
 
-Tested with Zig **0.15.2 on x86_64 Linux**. The package includes an optional background collector, allocation assists, weak handles, detached cleanups and a `std.mem.Allocator` adapter. [CI runs](https://github.com/roninjin10/ziggc/actions/workflows/ci.yml)
+| Managed Zig (`.zgc`) | Stock Zig (`.zig`) |
+| --- | --- |
+| `const a = try gc.new(Node, .{ .value = 1 });` | `var a = try heap.create(Node, .{ .value = 1 });` |
+| `a.next = a;` | `heap.store(&a.ptr.next, a.ptr);` |
+| The local owns its root until scope exit. | `defer a.release();` |
+
+```zig
+const gc = @import("ziggc");
+const std = @import("std");
+const Node = struct { value: u32, next: ?*Node = null };
+
+gc fn run() !void {
+    const a = try gc.new(Node, .{ .value = 1 });
+    const b = try gc.new(Node, .{ .value = 2, .next = a });
+    a.next = b;
+
+    const nodes = try gc.List(*Node).init();
+    const by_id = try gc.Map(u32, *Node).init();
+    try nodes.append(a);
+    try by_id.put(1, a);
+    gc.collect();
+    std.debug.assert(by_id.get(1).? == nodes.items()[0].next.?.next.?);
+}
+
+pub fn main() !void {
+    try gc.init(std.heap.smp_allocator, .{});
+    defer gc.deinit();
+    try run();
+}
+```
+
+The superset compiler recognizes `gc fn` with Zig's tokenizer, uses `std.zig.Ast` to lower the body and leaves unannotated Zig files byte-for-byte intact. The runtime also supports incremental collection, per-thread span caches, weak handles, detached cleanups and a `std.mem.Allocator` adapter. [Superset build and language guide](docs/superset.md) · [CI](https://github.com/roninjin10/ziggc/actions/workflows/ci.yml)
 
 ## Add the package
 
-From a Zig project with a `build.zig.zon`, fetch a tested revision. Zig records its content hash.
+From a Zig project with a `build.zig.zon`, fetch the package. Zig records its content hash in your manifest. Use a commit SHA in place of `main` to select a specific revision.
 
 ```sh
-zig fetch --save=ziggc 'git+https://github.com/roninjin10/ziggc#432c28de25aa0df3b9fa939e3ba0c31e1e48628d'
+zig fetch --save=ziggc 'git+https://github.com/roninjin10/ziggc#main'
 ```
 
 In `build.zig`, import the module into the executable that uses it. Here `exe` is your `*std.Build.Step.Compile`.
@@ -44,7 +75,7 @@ pub fn main() !void {
 }
 ```
 
-`create` returns an already-rooted allocation. The initial store, tracing metadata and root publication are one operation under the collector lock. Use `defer root.release()` for a lexical lifetime. `release` drops ownership while graph edges continue to keep the target alive. A bare pointer saved on a stack, in a global or inside foreign storage needs a live owner. Treat each root as a single-owner handle and call `root.clone()` for independent ownership.
+`create` returns an already-rooted allocation. The runtime publishes its initializer, tracing metadata and first root together. Use `defer root.release()` for a lexical lifetime. `release` drops ownership while graph edges continue to keep the target alive. A bare pointer saved on a stack, in a global or inside foreign storage needs a live owner. Treat each root as a single-owner handle and call `root.clone()` for independent ownership.
 
 ## Choosing an allocation API
 
@@ -69,7 +100,15 @@ Passing `try gc.Options.fromEnv()` reads `GOGC` and `GOMEMLIMIT`. Defaults are 1
 
 Allocating threads assist active collections. `try heap.startBackground()` adds a worker that advances the same mark and sweep queues. `startCycle()` and `step(units)` expose deterministic scheduling. `collect()` finishes a cycle whose root scan begins after the call starts. `stats()` reports phase, goals, occupied bytes, rooted objects, spans, mapped bytes, slot metadata and collection totals.
 
-Ordinary Zig assignments remain ordinary assignments. Use `heap.store` for mutations of traced data, provide normal application synchronization for racing reads, and root each borrowed target across calls that can collect. The README example works with the stock compiler because it makes these operations explicit. A syntax-only preprocessor cannot instrument aliases, FFI stores and arbitrary Zig imports reliably. [Architecture and safety contract](ARCHITECTURE.md)
+An ambient heap registers its allocating thread automatically. To register a worker on a shared low-level heap, put this at its entry point.
+
+```zig
+var cache: gc.MCache = undefined;
+heap.attachThread(&cache);
+defer cache.detach();
+```
+
+Small allocations during idle phases use thread-owned span slots. Refills take the heap mutex. A cycle revokes leases before taking its root snapshot. Unregistered clients keep the synchronized API. Use `heap.store` in stock Zig for changes to traced data. [Architecture](ARCHITECTURE.md)
 
 ## Verify and measure
 
@@ -82,4 +121,4 @@ zig build bench -Doptimize=ReleaseFast -- gc-bg 100000
 zig build bench -Doptimize=ReleaseFast -- manual 100000
 ```
 
-On a four-vCPU Cloudflare Sandbox, median throughput over three rolling-window runs was **5.13 million objects/s** with allocation assists, **2.77 million** with the optional worker, **30.38 million** with manual Zig using libc, and **12.05 million** with Go. The assist-only median-throughput run had a **31.48 µs p99** collector critical section. A separate 2 GiB churn run completed **520 automatic cycles** with a 4 MiB soft limit and ended with **zero mapped payload bytes**. [Method and measurements](BENCHMARKS.md) · [Raw output](benchmarks/linux-amd64.txt)
+The four-mutator shared-heap benchmark reached **1.32 million objects/s** with per-thread caches, up from **0.86 million** on the previous implementation. The instrumented single-mutator benchmark measured **4.98 million** with caches and **4.96 million** before. [Method, controls and all thread counts](BENCHMARKS.md) · [Raw trials](benchmarks/linux-amd64.txt)

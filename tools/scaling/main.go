@@ -1,0 +1,57 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"runtime"
+	"strconv"
+	"sync"
+	"time"
+)
+
+type node struct {
+	i     int
+	child *node
+	pad   [48]byte
+}
+
+func main() {
+	threads, e := strconv.Atoi(os.Args[1])
+	if e != nil {
+		panic(e)
+	}
+	n, e := strconv.Atoi(os.Args[2])
+	if e != nil {
+		panic(e)
+	}
+	var wg sync.WaitGroup
+	start := time.Now()
+	for j := 0; j < threads; j++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var ring [512]*node
+			sum := 0
+			for i := 0; i < n; i++ {
+				child := &node{i: i}
+				p := &node{i: i, child: child}
+				if old := ring[i%512]; old != nil {
+					sum += old.child.i
+				}
+				ring[i%512] = p
+			}
+			for _, p := range ring {
+				if p != nil {
+					sum += p.child.i
+				}
+			}
+			if sum != n*(n-1)/2 {
+				panic("checksum")
+			}
+		}()
+	}
+	wg.Wait()
+	runtime.GC()
+	ns := time.Since(start).Nanoseconds()
+	fmt.Printf("mode=go mutators=%d pairs_per_thread=%d elapsed_ns=%d objects_per_s=%d\n", threads, n, ns, int64(n*threads)*2e9/ns)
+}

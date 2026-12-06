@@ -1,0 +1,265 @@
+const gc = @import("ziggc");
+const std = @import("std");
+const expect = std.testing.expect;
+pub const Node = struct { value: i64, next: ?*Node = null };
+
+pub gc fn pair(value: i64) !*Node {
+    const a = try gc.new(Node, .{ .value = value });
+    const b = try gc.new(Node, .{ .value = value + 1 });
+    a.next = b;
+    b.next = a;
+    return a;
+}
+
+gc fn graph() !gc.Weak(*Node) {
+    const a = try pair(5);
+    const slice = try gc.make(?*Node, 3, null);
+    slice[1] = a;
+    gc.collect();
+    try expect(slice[1].?.next.?.next == a);
+    return gc.currentHeap().weak(a);
+}
+
+test "nested return roots and cyclic graph disappear after frame exit" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    const w = try graph();
+    gc.collect();
+    try expect(w.lock() == null);
+}
+
+gc fn fail(w: *gc.Weak(*Node)) !void {
+    const a = try pair(7);
+    w.* = gc.currentHeap().weak(a);
+    return error.Deliberate;
+}
+
+test "error return unwinds every registered root" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    var w: gc.Weak(*Node) = undefined;
+    try std.testing.expectError(error.Deliberate, fail(&w));
+    gc.collect();
+    try expect(w.lock() == null);
+}
+
+gc fn edit(parent: *Node, raw: usize) void {
+    parent.next = @ptrFromInt(raw);
+}
+
+test "generated assignment shades white insertion and grey deletion" {
+    try gc.init(std.testing.allocator, .{ .growth_percent = null });
+    defer gc.deinit();
+    const h = gc.currentHeap();
+    for (0..64) |i| {
+        var old = try h.create(Node, .{ .value = 1 });
+        var new = try h.create(Node, .{ .value = 2 });
+        var parent = try h.create(Node, .{ .value = @intCast(i), .next = old.ptr });
+        const before = old.weak();
+        const after = new.weak();
+        old.release();
+        new.release();
+        h.startCycle();
+        _ = h.step(1);
+        edit(parent.ptr, after.address);
+        while (h.step(1) != .idle) {}
+        var a = before.lock().?;
+        a.release();
+        var b = after.lock().?;
+        b.release();
+        h.collect();
+        try expect(before.lock() == null and parent.ptr.next.?.value == 2);
+        parent.release();
+    }
+}
+
+const GraphMap = gc.Map(*Node, *Node);
+gc fn populate(list: *gc.List(*Node), table: *GraphMap) !gc.Weak(*Node) {
+    const a = try pair(10);
+    try list.append(a);
+    try table.put(a.next.?, a);
+    return gc.currentHeap().weak(a);
+}
+gc fn containers() !void {
+    const list = try gc.List(*Node).init();
+    const table = try GraphMap.init();
+    const weak = try populate(list, table);
+    const h = gc.currentHeap();
+    h.startCycle();
+    for (0..96) |i| {
+        const n = try gc.new(Node, .{ .value = @intCast(i) });
+        try list.append(n);
+        try table.put(n, n);
+    }
+    gc.collect();
+    try expect(list.items()[0].next.?.next == list.items()[0]);
+    try expect(table.get(list.items()[0].next.?).? == list.items()[0]);
+    list.set(0, list.items()[1]);
+    gc.collect();
+    var retained = weak.lock().?;
+    try expect(table.remove(retained.ptr.next.?));
+    retained.release();
+}
+test "list and map resize during incremental marking and release their backings" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try containers();
+    gc.collect();
+    try expect(gc.currentHeap().stats().objects == 0);
+}
+
+gc fn returnThroughDefers(parent: *Node) !*Node {
+    defer gc.collect();
+    defer parent.next = null;
+    return parent.next.?;
+}
+gc fn verifyHandoff() !void {
+    const h = gc.currentHeap();
+    const parent = try gc.new(Node, .{ .value = 0 });
+    parent.next = try gc.new(Node, .{ .value = 37 });
+    const w = h.weak(parent.next.?);
+    const returned = try returnThroughDefers(parent);
+    try expect(parent.next == null and returned.value == 37);
+    var promoted = w.lock().?;
+    promoted.release();
+}
+test "return expression is pinned in caller before callee defers collect" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try verifyHandoff();
+}
+
+gc fn appendOnly(list: *gc.List(*Node)) !gc.Weak(*Node) {
+    const item = try gc.new(Node, .{ .value = 31 });
+    try list.append(item);
+    return gc.currentHeap().weak(item);
+}
+gc fn insertOnly(table: *GraphMap) ![2]gc.Weak(*Node) {
+    const key = try gc.new(Node, .{ .value = 37 });
+    const value = try gc.new(Node, .{ .value = 41 });
+    try table.put(key, value);
+    return .{ gc.currentHeap().weak(key), gc.currentHeap().weak(value) };
+}
+gc fn removeOnly(table: *GraphMap, weak: gc.Weak(*Node)) void {
+    var key = weak.lock().?;
+    defer key.release();
+    std.debug.assert(table.remove(key.ptr));
+}
+gc fn dropEntries() !void {
+    const list = try gc.List(*Node).init();
+    const table = try GraphMap.init();
+    const w = try appendOnly(list);
+    const kv = try insertOnly(table);
+    gc.collect();
+    try expect(list.items()[0].value == 31);
+    removeOnly(table, kv[0]);
+    _ = list.pop();
+    gc.collect();
+    try expect(w.lock() == null and kv[0].lock() == null and kv[1].lock() == null);
+}
+test "active list prefix and occupied map entries are the sole retaining paths" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try dropEntries();
+}
+
+const Owner = struct { index: ?*gc.Map(u32, *Owner) = null };
+gc fn mapCycle() !gc.Weak(*Owner) {
+    const owner = try gc.new(Owner, .{});
+    const index = try gc.Map(u32, *Owner).init();
+    owner.index = index;
+    try index.put(7, owner);
+    gc.collect();
+    try expect(index.get(7).?.index == index);
+    return gc.currentHeap().weak(owner);
+}
+test "cycle through a map value and its backing is reclaimed" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    const w = try mapCycle();
+    gc.collect();
+    try expect(w.lock() == null and gc.currentHeap().stats().reserved == 0);
+}
+
+gc fn updateAliased(slot: *?*Node) !void {
+    slot.* = try gc.new(Node, .{ .value = 29 });
+}
+gc fn aliases() !void {
+    var local: ?*Node = null;
+    try updateAliased(&local);
+    gc.collect();
+    try expect(local.?.value == 29);
+    const w = gc.currentHeap().weak(local.?);
+    local = null;
+    gc.collect();
+    try expect(w.lock() == null);
+}
+test "nested out-parameter writes refresh the owning local slot" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try aliases();
+}
+
+gc fn stressCollections() !void {
+    const list = try gc.List(*Node).init();
+    const map = try gc.Map(usize, *Node).init();
+    for (0..4096) |i| {
+        const n = try gc.new(Node, .{ .value = @intCast(i) });
+        try list.append(n);
+        try map.put(i, n);
+        if (i % 64 == 0) gc.currentHeap().startCycle();
+    }
+    gc.collect();
+    for (list.items(), 0..) |n, i| {
+        try expect(map.get(i).? == n);
+    }
+}
+test "concurrent marker observes initialized list prefixes and tagged map entries" {
+    try gc.init(std.testing.allocator, .{ .min_heap = 4096 });
+    defer gc.deinit();
+    try gc.currentHeap().startBackground();
+    try stressCollections();
+    gc.collect();
+    try expect(gc.currentHeap().stats().objects == 0);
+}
+
+gc fn bulk(dst: []?*Node, child: *Node) void {
+    @memset(dst, child);
+    const edges = [2]?*Node{ null, child };
+    @memcpy(dst[0..2], &edges);
+}
+test "bulk stores lower to typed barriers" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    const h = gc.currentHeap();
+    var buf = try h.many(?*Node, 4, null);
+    defer buf.release();
+    var n = try h.create(Node, .{ .value = 51 });
+    h.startCycle();
+    _ = h.step(2);
+    bulk(buf.items, n.ptr);
+    n.release();
+    h.collect();
+    try expect(buf.items[0] == null and buf.items[1].?.value == 51 and buf.items[3] == buf.items[1]);
+}
+
+const Raw = union(enum) { edge: *Node, empty: void };
+gc fn initializeRaw(slot: *Raw, node: *Node) void {
+    slot.* = .{ .edge = node };
+}
+test "initializing opaque allocator storage never traces its previous bytes" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    const h = gc.currentHeap();
+    const a = h.allocator();
+    const raw = try a.create(Raw);
+    defer a.destroy(raw);
+    @memset(std.mem.asBytes(raw), 0xff);
+    var n = try h.create(Node, .{ .value = 17 });
+    const w = n.weak();
+    h.startCycle();
+    initializeRaw(raw, n.ptr);
+    n.release();
+    h.collect();
+    try expect(w.lock() == null);
+}

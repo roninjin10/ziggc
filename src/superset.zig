@@ -1,0 +1,258 @@
+//! Stock Zig is an identity transform. Tokenization recognizes the one new
+//! modifier; every edit inside a selected function is anchored to an AST node.
+const std = @import("std");
+const Ast = std.zig.Ast;
+const Index = Ast.Node.Index;
+const Allocator = std.mem.Allocator;
+const rt = "@import(\"ziggc\")";
+
+const Edit = struct {
+    start: usize,
+    end: usize,
+    text: []const u8,
+    priority: u8 = 0,
+    fn before(_: void, a: Edit, b: Edit) bool {
+        return a.start < b.start or (a.start == b.start and (a.end < b.end or (a.end == b.end and a.priority < b.priority)));
+    }
+};
+const Scope = struct {
+    start: u32,
+    end: u32,
+    result: ?[]const u8,
+    fn before(_: void, a: Scope, b: Scope) bool {
+        return a.start < b.start or (a.start == b.start and a.end > b.end);
+    }
+};
+const Lower = struct {
+    a: Allocator,
+    t: Ast,
+    path: []const u8,
+    prefix: []const u8,
+    edits: std.ArrayList(Edit) = .empty,
+    fn fmt(l: *Lower, comptime format: []const u8, args: anytype) ![]const u8 {
+        return std.fmt.allocPrint(l.a, format, args);
+    }
+    fn end(l: *Lower, tok: u32) usize {
+        return l.t.tokenStart(tok) + l.t.tokenSlice(tok).len;
+    }
+    fn edit(l: *Lower, start: usize, stop: usize, s: []const u8) !void {
+        try l.edits.append(l.a, .{ .start = start, .end = stop, .text = s });
+    }
+    fn insert(l: *Lower, pos: usize, s: []const u8) !void {
+        try l.edit(pos, pos, s);
+    }
+    fn diagnostic(l: *Lower, token: u32, message: []const u8) error{InvalidSource} {
+        const loc = l.t.tokenLocation(0, token);
+        std.debug.print("{s}:{d}:{d}: error: {s}\n", .{ l.path, loc.line + 1, loc.column + 1, message });
+        return error.InvalidSource;
+    }
+
+    // Compute the instantiated return type without evaluating a recursive call.
+    // A typed result argument gives literals and inferred errors their original
+    // result location. Pin it in the caller before Zig evaluates any defers.
+    fn enter(l: *Lower, proto: Ast.full.FnProto, body: Index) ![]const u8 {
+        var out: std.Io.Writer.Allocating = .init(l.a);
+        var args: std.Io.Writer.Allocating = .init(l.a);
+        const frame = try l.fmt("{s}frame{d}", .{ l.prefix, proto.ast.fn_token });
+        try out.writer.print(" var {s}: " ++ rt ++ ".Frame = undefined; {s}.enter(); defer {s}.leave(); ", .{ frame, frame, frame });
+        var it = proto.iterate(&l.t);
+        while (it.next()) |p| {
+            const token = p.name_token orelse return l.diagnostic(proto.ast.fn_token, "gc fn requires named parameters");
+            var name = l.t.tokenSlice(token);
+            if (std.mem.eql(u8, name, "_")) {
+                name = try l.fmt("{s}unused{d}", .{ l.prefix, token });
+                try l.edit(l.t.tokenStart(token), l.end(token), name);
+            }
+            if (args.written().len != 0) try args.writer.writeAll(", ");
+            try args.writer.writeAll(name);
+            try out.writer.print("{s}.argument({s}); ", .{ frame, name });
+        }
+        try l.insert(l.end(l.t.firstToken(body)), out.written());
+        return l.fmt(" {s}.result(@TypeOf({s}({s})), ", .{ frame, l.t.tokenSlice(proto.name_token.?), args.written() });
+    }
+
+    fn bind(l: *Lower, name_token: u32, pos: usize, block: Index) !void {
+        const name = l.t.tokenSlice(name_token);
+        if (std.mem.eql(u8, name, "_")) return;
+        const has_break = std.mem.indexOfScalar(std.zig.Token.Tag, l.t.tokens.items(.tag)[l.t.firstToken(block)..l.t.lastToken(block)], .keyword_break) != null;
+        const slot = try l.fmt("{s}slot{d}", .{ l.prefix, name_token });
+        try l.insert(pos, try l.fmt(" var {s}: " ++ rt ++ ".Slot = undefined; {s}.bind(&{s}); defer {s}.unbind(@TypeOf({s}), {}); ", .{ slot, slot, name, slot, name, has_break }));
+    }
+    fn captures(l: *Lower, first: u32, body: Index) !void {
+        var buf: [2]Index = undefined;
+        if (l.t.blockStatements(&buf, body) == null) return l.diagnostic(first, "enclose a gc fn capture body in braces");
+        const brace = l.t.nodeMainToken(body);
+        var tok = first;
+        while (l.t.tokenTag(tok) != .pipe) : (tok += 1) {
+            if (l.t.tokenTag(tok) == .identifier) try l.bind(tok, l.end(brace), body);
+        }
+    }
+    fn bodyNode(l: *Lower, node: Index, result: []const u8) !void {
+        const t = l.t;
+        var buf: [2]Index = undefined;
+        if (t.blockStatements(&buf, node)) |stmts| for (stmts) |stmt| {
+            const decl = t.fullVarDecl(stmt);
+            const semi = t.lastToken(stmt) + 1;
+            if (t.tokenTag(semi) != .semicolon) continue;
+            switch (t.nodeTag(stmt)) {
+                .assign, .call, .call_comma, .call_one, .call_one_comma, .@"try" => {},
+                else => if (decl == null) continue,
+            }
+            // An ordinary scalar store introduces no runtime calls or
+            // temporaries. Only expressions that can produce temps get a mark.
+            const tags = t.tokens.items(.tag)[t.firstToken(stmt)..semi];
+            const needs_mark = std.mem.indexOfScalar(std.zig.Token.Tag, tags, .l_paren) != null or
+                std.mem.indexOfScalar(std.zig.Token.Tag, tags, .keyword_break) != null;
+            const mark = try l.fmt("{s}mark{d}", .{ l.prefix, semi });
+            if (needs_mark) {
+                try l.insert(t.tokenStart(t.firstToken(stmt)), try l.fmt("const {s} = " ++ rt ++ ".tempMark(); ", .{mark}));
+                l.edits.items[l.edits.items.len - 1].priority = 2;
+            }
+            if (decl) |v| {
+                const name_token = v.ast.mut_token + 1;
+                if (v.ast.init_node.unwrap()) |n| {
+                    if (std.mem.eql(u8, t.getNodeSource(n), "undefined")) {
+                        const name = t.tokenSlice(name_token);
+                        try l.insert(l.end(semi), try l.fmt(" if (comptime " ++ rt ++ ".needsRoot(@TypeOf({s}))) @compileError(\"initialize pointer-bearing gc fn locals before binding\"); ", .{name}));
+                    } else try l.bind(name_token, l.end(semi), node);
+                }
+            }
+            if (needs_mark) try l.insert(l.end(semi), try l.fmt(" " ++ rt ++ ".finishTemps({s}); ", .{mark}));
+        };
+        if (t.builtinCallParams(&buf, node) != null) {
+            const tok = t.nodeMainToken(node);
+            const name = t.tokenSlice(tok);
+            if (std.mem.eql(u8, name, "@memcpy")) try l.edit(t.tokenStart(tok), l.end(tok), rt ++ ".copy");
+            if (std.mem.eql(u8, name, "@memset")) try l.edit(t.tokenStart(tok), l.end(tok), rt ++ ".fill");
+            inline for (.{ "@atomicStore", "@atomicRmw", "@cmpxchgWeak", "@cmpxchgStrong" }) |atomic| {
+                if (std.mem.eql(u8, name, atomic)) return l.diagnostic(tok, "use a synchronized Zig helper for atomic mutations in a gc fn");
+            }
+        }
+        var call_buf: [1]Index = undefined;
+        if (t.fullCall(&call_buf, node)) |call| {
+            // Hold typed borrows evaluated before later argument side effects.
+            // Contextual literals and result-location builtins keep the callee's
+            // expected type. Allocations and gc fn returns already own a temp.
+            for (call.ast.params) |arg| switch (t.nodeTag(arg)) {
+                .identifier, .field_access, .array_access, .unwrap_optional, .deref => {
+                    try l.insert(t.tokenStart(t.firstToken(arg)), rt ++ ".held(");
+                    try l.insert(l.end(t.lastToken(arg)), ")");
+                },
+                else => {},
+            };
+        }
+        if (t.fullIf(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.then_expr);
+        if (t.fullWhile(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.then_expr);
+        if (t.fullFor(node)) |v| try l.captures(v.payload_token, v.ast.then_expr);
+        if (t.fullSwitchCase(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.target_expr);
+        if (t.nodeTag(node) == .@"return" and t.nodeData(node).opt_node.unwrap() != null) {
+            try l.insert(l.end(t.nodeMainToken(node)), result);
+            try l.insert(l.end(t.lastToken(node)), ")");
+            return;
+        }
+        const op = switch (t.nodeTag(node)) {
+            .assign => ".assign(&(",
+            .assign_add => ".addAssign(&(",
+            .assign_sub => ".subAssign(&(",
+            .assign_destructure => return l.diagnostic(t.nodeMainToken(node), "split destructuring stores in a gc fn"),
+            else => return,
+        };
+        const pair = t.nodeData(node).node_and_node;
+        if (std.mem.eql(u8, t.getNodeSource(pair[0]), "_")) return;
+        const eq = t.nodeMainToken(node);
+        try l.insert(t.tokenStart(t.firstToken(pair[0])), try std.mem.concat(l.a, u8, &.{ rt, op }));
+        l.edits.items[l.edits.items.len - 1].priority = 3;
+        try l.edit(t.tokenStart(eq), l.end(eq), "),");
+        try l.insert(l.end(t.lastToken(pair[1])), ")");
+    }
+};
+
+fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
+    var tokens = std.zig.Tokenizer.init(src);
+    var marked: std.AutoHashMapUnmanaged(usize, void) = .empty;
+    var previous = tokens.next();
+    while (previous.tag != .eof) {
+        const tok = tokens.next();
+        if (tok.tag == .keyword_fn and previous.tag == .identifier and std.mem.eql(u8, src[previous.loc.start..previous.loc.end], "gc")) {
+            try marked.put(a, tok.loc.start, {});
+            @memset(src[previous.loc.start..previous.loc.end], ' ');
+        }
+        previous = tok;
+    }
+    const t = try Ast.parse(a, src, .zig);
+    if (t.errors.len != 0) {
+        for (t.errors) |e| {
+            var message: std.Io.Writer.Allocating = .init(a);
+            try t.renderError(e, &message.writer);
+            const loc = t.tokenLocation(0, e.token);
+            std.debug.print("{s}:{d}:{d}: error: {s}\n", .{ path, loc.line + 1, loc.column + 1 + t.errorOffset(e), message.written() });
+        }
+        return error.InvalidSource;
+    }
+    if (marked.count() == 0) return src;
+    var prefix: []const u8 = "__zgc_";
+    while (std.mem.indexOf(u8, src, prefix) != null) prefix = try std.mem.concat(a, u8, &.{ prefix, "x" });
+    var l = Lower{ .a = a, .t = t, .path = path, .prefix = prefix };
+    var scopes: std.ArrayList(Scope) = .empty;
+    for (1..t.nodes.len) |i| {
+        const n: Index = @enumFromInt(i);
+        var buf: [2]Index = undefined;
+        if (t.nodeTag(n) == .fn_decl) {
+            const proto = t.fullFnProto(buf[0..1], n).?;
+            const body = t.nodeData(n).node_and_node[1];
+            const managed = marked.remove(t.tokenStart(proto.ast.fn_token));
+            const result = if (managed) try l.enter(proto, body) else null;
+            try scopes.append(a, .{ .start = t.firstToken(body), .end = t.lastToken(body), .result = result });
+        } else if (t.nodeTag(n) == .@"comptime" or t.fullContainerDecl(&buf, n) != null) {
+            try scopes.append(a, .{ .start = t.firstToken(n), .end = t.lastToken(n), .result = null });
+        }
+    }
+    if (marked.count() != 0) {
+        var it = marked.keyIterator();
+        const pos = it.next().?.*;
+        for (t.tokens.items(.start), 0..) |start, i| if (start == pos) return l.diagnostic(@intCast(i), "gc fn requires a function body");
+    }
+    const enabled = try a.alloc(?[]const u8, t.tokens.len);
+    @memset(enabled, null);
+    std.mem.sort(Scope, scopes.items, {}, Scope.before);
+    for (scopes.items) |s| @memset(enabled[s.start .. s.end + 1], s.result);
+    for (1..t.nodes.len) |i| {
+        const n: Index = @enumFromInt(i);
+        if (enabled[t.nodeMainToken(n)]) |result| try l.bodyNode(n, result);
+    }
+    std.mem.sort(Edit, l.edits.items, {}, Edit.before);
+    var out: std.Io.Writer.Allocating = .init(a);
+    var pos: usize = 0;
+    for (l.edits.items) |e| {
+        std.debug.assert(pos <= e.start);
+        try out.writer.writeAll(src[pos..e.start]);
+        try out.writer.writeAll(e.text);
+        pos = e.end;
+    }
+    try out.writer.writeAll(src[pos..]);
+    return out.written();
+}
+
+pub fn main() !void {
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var args = try std.process.argsWithAllocator(a);
+    _ = args.skip();
+    const arg = args.next() orelse return usage();
+    const pretty = std.mem.eql(u8, arg, "--pretty");
+    const path = if (pretty) args.next() orelse return usage() else arg;
+    const dest = args.next() orelse return usage();
+    if (args.next() != null) return usage();
+    const input = try std.fs.cwd().readFileAllocOptions(a, path, std.math.maxInt(u32), null, .of(u8), 0);
+    const out = lower(a, path, input) catch |err| switch (err) {
+        error.InvalidSource => std.process.exit(1),
+        else => return err,
+    };
+    const bytes = if (pretty) try (try Ast.parse(a, try a.dupeZ(u8, out), .zig)).renderAlloc(a) else out;
+    try std.fs.cwd().writeFile(.{ .sub_path = dest, .data = bytes });
+}
+fn usage() error{InvalidArguments} {
+    std.debug.print("usage: zgc [--pretty] INPUT.zgc OUTPUT.zig\n", .{});
+    return error.InvalidArguments;
+}

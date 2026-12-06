@@ -7,22 +7,51 @@ permissions:
   contents: read
 jobs:
   test:
-    runs-on: ubuntu-24.04
+    name: ${{ matrix.os }} / ${{ matrix.optimize }}${{ matrix.tsan && ' / TSan' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
+      fail-fast: false
       matrix:
-        optimize: [Debug, ReleaseSafe]
+        os: [ubuntu-24.04]
+        optimize: [Debug, ReleaseSafe, ReleaseFast]
+        tsan: [false]
+        include:
+          - { os: ubuntu-24.04, optimize: Debug, tsan: true }
+          - { os: ubuntu-24.04-arm, optimize: Debug, tsan: false }
+          - { os: macos-15, optimize: Debug, tsan: false }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Install verified Zig 0.15.2
+      - name: Install Zig 0.15.2
+        shell: bash
         run: |
-          curl -fsSL --retry 3 https://ziglang.org/download/0.15.2/zig-x86_64-linux-0.15.2.tar.xz -o "$RUNNER_TEMP/zig.tar.xz"
-          echo "02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239  $RUNNER_TEMP/zig.tar.xz" | sha256sum -c -
-          tar xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
+          case "$(uname -sm)" in
+            'Linux x86_64') platform=x86_64-linux; hash=02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239 ;;
+            'Linux aarch64') platform=aarch64-linux; hash=958ed7d1e00d0ea76590d27666efbf7a932281b3d7ba0c6b01b0ff26498f667f ;;
+            'Darwin arm64') platform=aarch64-macos; hash=3cc2bab367e185cdfb27501c4b30b1b0653c28d9f73df8dc91488e66ece5fa6b ;;
+            *) exit 1 ;;
+          esac
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 "https://ziglang.org/download/0.15.2/zig-$platform-0.15.2.tar.xz" -o zig.tar.xz
+          echo "$hash  zig.tar.xz" | shasum -a 256 -c -
+          tar xf zig.tar.xz
+          echo "$RUNNER_TEMP/zig-$platform-0.15.2" >> "$GITHUB_PATH"
       - run: zig fmt --check .
-      - run: zig build test example stress -Doptimize=${{ matrix.optimize }} --summary all
-      - run: zig build bench -Doptimize=${{ matrix.optimize }} -- gc 2048
-      - run: zig build bench -Doptimize=${{ matrix.optimize }} -- manual 2048
-      - if: matrix.optimize == 'ReleaseSafe'
-        run: bash tools/check-package.sh
-
+      - if: matrix.tsan
+        run: |
+          sudo sysctl -w vm.mmap_rnd_bits=28
+          zig build test -Dtsan=true --summary all
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+      - if: ${{ !matrix.tsan }}
+        run: zig build test example -Doptimize=${{ matrix.optimize }} --summary all
+      - if: matrix.os == 'ubuntu-24.04' && !matrix.tsan
+        run: |
+          zig build stress -Doptimize=${{ matrix.optimize }}
+          zig build bench -Doptimize=${{ matrix.optimize }} -- gc 2048
+          zig build bench -Doptimize=${{ matrix.optimize }} -- manual 2048
+      - if: matrix.os == 'ubuntu-24.04' && matrix.optimize == 'ReleaseSafe'
+        run: |
+          zig build
+          bash tools/check-superset.sh
+          bash tools/check-package.sh

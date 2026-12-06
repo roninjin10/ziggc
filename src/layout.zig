@@ -64,26 +64,30 @@ fn fill(comptime T: type, comptime offset: usize, bits: anytype) void {
     }
 }
 
-fn active(comptime T: type, value: T, v: Visitor) void {
+// Walk only edge-bearing subobjects. In particular, a slice-bearing struct
+// can have scalar fields that the mutator updates without a write barrier.
+fn active(comptime T: type, ptr: anytype, v: Visitor) void {
     if (comptime !containsEdges(T)) return;
     switch (@typeInfo(T)) {
         .pointer => |p| {
             if (p.size == .slice) {
-                if (value.len != 0) v.edge(@intFromPtr(value.ptr));
-            } else v.edge(@intFromPtr(value));
+                if (ptr.len != 0) v.edge(@intFromPtr(ptr.ptr));
+            } else v.edge(@intFromPtr(ptr.*));
         },
-        inline .array, .vector => |a| {
-            for (0..a.len) |i| active(a.child, value[i], v);
+        .array => |a| for (0..a.len) |i| active(a.child, &ptr[i], v),
+        .vector => |a| for (0..a.len) |i| {
+            const value = ptr.*[i];
+            active(a.child, &value, v);
         },
-        .optional => |o| if (value) |x| active(o.child, x, v),
-        .error_union => |e| if (value) |x| active(e.payload, x, v) else |_| {},
-        .@"struct" => |s| {
-            inline for (s.fields) |f| if (!f.is_comptime) active(f.type, @field(value, f.name), v);
+        .optional => |o| if (ptr.*) |*x| active(o.child, x, v),
+        .error_union => |e| if (ptr.*) |*x| active(e.payload, x, v) else |_| {},
+        .@"struct" => |s| inline for (s.fields) |f| {
+            if (!f.is_comptime and comptime containsEdges(f.type)) active(f.type, &@field(ptr.*, f.name), v);
         },
         .@"union" => |u| {
             if (u.tag_type == null) @compileError("GC tracing needs a tagged union for pointer-bearing variants: " ++ @typeName(T));
-            switch (value) {
-                inline else => |x| active(@TypeOf(x), x, v),
+            switch (ptr.*) {
+                inline else => |*x| active(@TypeOf(x.*), x, v),
             }
         },
         else => unreachable,
@@ -102,7 +106,7 @@ pub fn Layout(comptime T: type) type {
         };
         pub fn trace(ptr: *const T, v: Visitor) void {
             if (!has_edges) return;
-            if (!is_static) return active(T, ptr.*, v);
+            if (!is_static) return active(T, ptr, v);
             const bytes: [*]const u8 = @ptrCast(ptr);
             for (bitmap, 0..) |mask, i| {
                 var remaining = mask;

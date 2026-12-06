@@ -296,6 +296,9 @@ test "randomized graph edits agree with an independent reachability oracle" {
 test "four allocating mutators exchange edges with the background collector" {
     const Worker = struct {
         fn run(h: *gc.Heap, shared: *Node, id: usize) void {
+            var cache: gc.MCache = undefined;
+            h.attachThread(&cache);
+            defer cache.detach();
             for (0..3000) |i| {
                 var item = h.create(Node, .{ .id = id * 3000 + i }) catch @panic("allocation");
                 h.store(&shared.next, item.ptr);
@@ -431,4 +434,52 @@ test "concurrent stop callers can join the worker and restart" {
     try h.startBackground();
     h.startCycle();
     h.stopBackground();
+}
+
+test "idle lease hits need no heap mutex and publish before a weak lookup or collection" {
+    var h = manual();
+    defer h.deinit();
+    var cache: gc.MCache = undefined;
+    h.attachThread(&cache);
+    defer cache.detach();
+    var first = try h.create(Node, .{ .id = 1 });
+    // An accidental global lock acquisition here would deadlock this test.
+    h.mutex.lock();
+    var second = h.create(Node, .{ .id = 2, .next = first.ptr }) catch unreachable;
+    first.release();
+    h.mutex.unlock();
+    try eq(1, cache.hits);
+    const w = second.weak();
+    h.collect();
+    try eq(2, h.stats().objects);
+    try eq(1, h.stats().rooted_objects);
+    second.release();
+    h.collect();
+    try expect(w.lock() == null);
+    try eq(0, h.stats().reserved);
+}
+
+test "detaching on worker exit publishes live allocations for another thread" {
+    const Producer = struct {
+        fn run(h: *gc.Heap, output: *[130]gc.Root(*usize)) void {
+            var cache: gc.MCache = undefined;
+            h.attachThread(&cache);
+            defer cache.detach();
+            for (output, 0..) |*r, i| r.* = h.create(usize, i) catch @panic("allocation");
+            std.debug.assert(cache.hits > 100);
+        }
+    };
+    var h = manual();
+    defer h.deinit();
+    var objects: [130]gc.Root(*usize) = undefined;
+    const worker = try std.Thread.spawn(.{}, Producer.run, .{ &h, &objects });
+    worker.join();
+    h.collect();
+    try eq(objects.len, h.stats().objects);
+    for (&objects, 0..) |*r, i| {
+        try eq(i, r.ptr.*);
+        r.release();
+    }
+    h.collect();
+    try eq(0, h.stats().spans);
 }
