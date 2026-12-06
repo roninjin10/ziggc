@@ -445,6 +445,11 @@ pub const Heap = struct {
     }
     pub fn stopBackground(h: *Heap) void {
         h.mutex.lock();
+        if (h.stopping) {
+            while (h.stopping) h.cond.wait(&h.mutex);
+            h.mutex.unlock();
+            return;
+        }
         const t = h.worker orelse {
             h.mutex.unlock();
             return;
@@ -453,6 +458,10 @@ pub const Heap = struct {
         h.cond.signal();
         h.mutex.unlock();
         t.join();
+        h.mutex.lock();
         h.worker = null;
+        h.stopping = false;
+        h.cond.broadcast();
+        h.mutex.unlock();
     }
 };

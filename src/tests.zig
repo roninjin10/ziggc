@@ -228,7 +228,8 @@ test "randomized graph edits agree with an independent reachability oracle" {
     const N = 64;
     var h = manual();
     defer h.deinit();
-    var prng = std.Random.DefaultPrng.init(0xeb394d09);
+    const seed = if (std.posix.getenv("ZIGGC_TEST_SEED")) |text| try std.fmt.parseUnsigned(u64, text, 0) else 0xeb394d09;
+    var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
     var retained: [N]?gc.Root(*Node) = @splat(null);
     var refs: [N]gc.Weak(*Node) = undefined;
@@ -418,4 +419,16 @@ test "zero size, empty slices, errors, scalar lookalikes and C pointers" {
     owner.release();
     h.collect();
     try eq(0, h.stats().page_index_capacity);
+}
+
+test "concurrent stop callers can join the worker and restart" {
+    var h = manual();
+    defer h.deinit();
+    try h.startBackground();
+    var threads: [4]std.Thread = undefined;
+    for (&threads) |*t| t.* = try std.Thread.spawn(.{}, gc.Heap.stopBackground, .{&h});
+    for (threads) |t| t.join();
+    try h.startBackground();
+    h.startCycle();
+    h.stopBackground();
 }

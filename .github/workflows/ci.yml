@@ -23,4 +23,6 @@ jobs:
       - run: zig build test example stress -Doptimize=${{ matrix.optimize }} --summary all
       - run: zig build bench -Doptimize=${{ matrix.optimize }} -- gc 2048
       - run: zig build bench -Doptimize=${{ matrix.optimize }} -- manual 2048
+      - if: matrix.optimize == 'ReleaseSafe'
+        run: bash tools/check-package.sh
 
