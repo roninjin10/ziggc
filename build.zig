@@ -31,4 +31,14 @@ pub fn build(b: *std.Build) void {
     churn.setEnvironmentVariable("GOGC", "off");
     churn.setEnvironmentVariable("GOMEMLIMIT", "4MiB");
     b.step("stress", "Check RSS and automatic reclamation on a 2 GiB stream (Linux)").dependOn(&churn.step);
+    const benchmark = b.addExecutable(.{ .name = "ziggc-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("tools/bench.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{.{ .name = "ziggc", .module = gc }},
+    }) });
+    const run_bench = b.addRunArtifact(benchmark);
+    if (b.args) |args| run_bench.addArgs(args);
+    b.step("bench", "Run the rolling-window benchmark (gc or manual, optional count)").dependOn(&run_bench.step);
 }
