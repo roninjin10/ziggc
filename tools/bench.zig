@@ -39,13 +39,14 @@ fn highWaterKiB() !usize {
     return error.InvalidProc;
 }
 
-fn run(comptime managed: bool, n: usize) !void {
+fn run(comptime managed: bool, n: usize, worker: bool) !void {
     const latency = try alloc.alloc(u64, n);
     defer alloc.free(latency);
     var pauses: Samples = .{ .values = try alloc.alloc(u64, n * 3 + 4096) };
     defer alloc.free(pauses.values);
     var h = gc.Heap.init(alloc, .{ .pause_observer = .{ .context = &pauses, .record = Samples.pause } });
     defer h.deinit();
+    if (worker) try h.startBackground();
     const Ref = if (managed) gc.Root(*Node) else *Node;
     var ring: [window]?Ref = @splat(null);
     var checksum: usize = 0;
@@ -98,10 +99,11 @@ fn run(comptime managed: bool, n: usize) !void {
         }
     }
     if (managed) h.collect();
+    if (worker) h.stopBackground();
     const elapsed = timer.read();
     const rss = try highWaterKiB();
     if (checksum != n * (n - 1) / 2) return error.BadChecksum;
-    std.debug.print("mode={s} transactions={d} node_bytes={d} elapsed_ns={d} objects_per_s={d} checksum={d} process_hwm_kib={d}\n", .{ if (managed) "gc" else "manual", n, @sizeOf(Node), elapsed, n * 2 * std.time.ns_per_s / elapsed, checksum, rss });
+    std.debug.print("mode={s} transactions={d} node_bytes={d} elapsed_ns={d} objects_per_s={d} checksum={d} process_hwm_kib={d}\n", .{ if (worker) "gc-bg" else if (managed) "gc" else "manual", n, @sizeOf(Node), elapsed, n * 2 * std.time.ns_per_s / elapsed, checksum, rss });
     distribution("child_alloc", latency);
     if (managed) {
         distribution("gc_exclusion", pauses.values[0..pauses.used]);
@@ -115,7 +117,8 @@ pub fn main() !void {
     const mode = it.next() orelse "gc";
     const n = if (it.next()) |s| try std.fmt.parseUnsigned(usize, s, 10) else 100000;
     if (n == 0 or n > 1000000) return error.InvalidCount;
-    if (std.mem.eql(u8, mode, "gc")) return run(true, n);
-    if (std.mem.eql(u8, mode, "manual")) return run(false, n);
+    if (std.mem.eql(u8, mode, "gc")) return run(true, n, false);
+    if (std.mem.eql(u8, mode, "gc-bg")) return run(true, n, true);
+    if (std.mem.eql(u8, mode, "manual")) return run(false, n, false);
     return error.ExpectedGcOrManual;
 }

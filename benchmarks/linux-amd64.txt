@@ -1,0 +1,48 @@
+Cloudflare Sandbox, 4 vCPU. Runtime revision 4473fe7996e78e0841412196282e79b0377b2a59
+Linux 6.18.66-cloudflare-microvm-2026.12.2 x86_64 GNU/Linux
+Model name:                              AMD EPYC
+0.15.2
+go version go1.26.10 linux/amd64
+trial=1
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=47342490 objects_per_s=4224534 checksum=4999950000 process_hwm_kib=2872
+child_alloc_ns count=100000 p50=50 p95=240 p99=4530 max=71930
+gc_exclusion_ns count=14404 p50=130 p95=200 p99=37700 max=87980
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=83912860 objects_per_s=2383424 checksum=4999950000 process_hwm_kib=3012
+child_alloc_ns count=100000 p50=60 p95=390 p99=7090 max=552870
+gc_exclusion_ns count=13764 p50=210 p95=1680 p99=55800 max=144090
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=9365170 objects_per_s=21355725 checksum=4999950000 process_hwm_kib=2256
+child_alloc_ns count=100000 p50=30 p95=50 p99=60 max=15010
+mode=go transactions=100000 node_bytes=64 elapsed_ns=24661790 objects_per_s=8109711 checksum=4999950000 process_hwm_kib=7628 go_version=go1.26.10
+child_alloc_ns count=100000 p50=50 p95=140 p99=210 max=86510
+go_total_pause_per_cycle_ns count=5 p50=57580 p95=69810 p99=69810 max=69810
+trial=2
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=61717530 objects_per_s=3240570 checksum=4999950000 process_hwm_kib=2876
+child_alloc_ns count=100000 p50=60 p95=260 p99=6260 max=203150
+gc_exclusion_ns count=14404 p50=140 p95=240 p99=50480 max=213960
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=111126590 objects_per_s=1799749 checksum=4999950000 process_hwm_kib=2992
+child_alloc_ns count=100000 p50=180 p95=410 p99=8270 max=1218570
+gc_exclusion_ns count=13585 p50=260 p95=1830 p99=57050 max=1047550
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=11908620 objects_per_s=16794557 checksum=4999950000 process_hwm_kib=2212
+child_alloc_ns count=100000 p50=30 p95=50 p99=60 max=74910
+mode=go transactions=100000 node_bytes=64 elapsed_ns=22748010 objects_per_s=8791977 checksum=4999950000 process_hwm_kib=7652 go_version=go1.26.10
+child_alloc_ns count=100000 p50=50 p95=130 p99=170 max=201460
+go_total_pause_per_cycle_ns count=5 p50=48880 p95=84980 p99=84980 max=84980
+trial=3
+mode=gc transactions=100000 node_bytes=64 elapsed_ns=58639280 objects_per_s=3410683 checksum=4999950000 process_hwm_kib=2872
+child_alloc_ns count=100000 p50=50 p95=260 p99=6140 max=183610
+gc_exclusion_ns count=14404 p50=140 p95=240 p99=46530 max=183050
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=gc-bg transactions=100000 node_bytes=64 elapsed_ns=80247090 objects_per_s=2492302 checksum=4999950000 process_hwm_kib=3028
+child_alloc_ns count=100000 p50=60 p95=370 p99=6480 max=511850
+gc_exclusion_ns count=13806 p50=210 p95=1910 p99=54480 max=158160
+peak_sampled_requested=270336 peak_sampled_mapped=270336 peak_sampled_slot_metadata=413952 cycles=65 end_mapped=0
+mode=manual transactions=100000 node_bytes=64 elapsed_ns=8396630 objects_per_s=23819079 checksum=4999950000 process_hwm_kib=2248
+child_alloc_ns count=100000 p50=30 p95=40 p99=50 max=16530
+mode=go transactions=100000 node_bytes=64 elapsed_ns=25412020 objects_per_s=7870291 checksum=4999950000 process_hwm_kib=7532 go_version=go1.26.10
+child_alloc_ns count=100000 p50=50 p95=130 p99=210 max=343830
+go_total_pause_per_cycle_ns count=5 p50=66700 p95=280330 p99=280330 max=280330
+stream_bytes=2147483648 soft_limit=4194304 warm_peak_rss=4608000 later_peak_rss=4624384 peak_allocated=4128768 peak_mapped=4128768 automatic_cycles=520 end_mapped=0
