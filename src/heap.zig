@@ -11,6 +11,10 @@ pub const Options = struct {
     min_heap: usize = 256 * 1024,
     assist_units: usize = 8,
 
+    /// Called inside the heap mutex after a marking/sweeping slice. The
+    /// observer must be bounded and must never call back into the heap.
+    pause_observer: ?struct { context: *anyopaque, record: *const fn (*anyopaque, u64) void } = null,
+
     pub fn fromEnv() !Options {
         var opt: Options = .{};
         if (std.posix.getenv("GOGC")) |s| opt.growth_percent = if (std.ascii.eqlIgnoreCase(s, "off")) null else try std.fmt.parseUnsigned(usize, s, 10);
@@ -236,7 +240,17 @@ pub const Heap = struct {
     pub fn startCycle(h: *Heap) void {
         h.mutex.lock();
         defer h.mutex.unlock();
-        if (h.counters.phase == .idle) h.begin();
+        if (h.counters.phase == .idle) h.slice(true, 0);
+    }
+    fn slice(h: *Heap, start: bool, budget: usize) void {
+        if (!start and h.counters.phase == .idle) return;
+        var timer: ?std.time.Timer = if (h.options.pause_observer != null) std.time.Timer.start() catch null else null;
+        if (start) h.begin();
+        h.work(budget);
+        if (timer) |*t| {
+            const observer = h.options.pause_observer.?;
+            observer.record(observer.context, t.read());
+        }
     }
     fn queueCleanup(h: *Heap, c: *Cell) void {
         if (c.cleanup) |f| {
@@ -298,7 +312,7 @@ pub const Heap = struct {
     }
     pub fn step(h: *Heap, budget: usize) Phase {
         h.mutex.lock();
-        h.work(budget);
+        h.slice(false, budget);
         const phase = h.counters.phase;
         const has_cleanup = h.pending != null;
         h.mutex.unlock();
@@ -310,8 +324,7 @@ pub const Heap = struct {
         h.mutex.lock();
         const target = h.counters.cycles + @as(u64, if (h.counters.phase == .idle) 1 else 2);
         while (h.counters.cycles < target) {
-            if (h.counters.phase == .idle) h.begin();
-            h.work(16);
+            h.slice(h.counters.phase == .idle, 16);
             h.mutex.unlock();
             h.drain();
             h.mutex.lock();
@@ -321,10 +334,10 @@ pub const Heap = struct {
 
     fn assist(h: *Heap, incoming: usize) void {
         h.mutex.lock();
-        if (h.counters.phase == .idle and
+        const start = h.counters.phase == .idle and
             (h.counters.bytes +| incoming >= h.goal() or
-                h.pool.reserved +| h.pool.slot_metadata +| incoming >= h.options.memory_limit)) h.begin();
-        h.work(@max(1, h.options.assist_units));
+                h.pool.reserved +| h.pool.slot_metadata +| incoming >= h.options.memory_limit);
+        h.slice(start, @max(1, h.options.assist_units));
         const has_cleanup = h.pending != null;
         h.mutex.unlock();
         if (has_cleanup) h.drain();
@@ -419,7 +432,7 @@ pub const Heap = struct {
                 h.mutex.unlock();
                 return;
             }
-            h.work(8);
+            h.slice(false, 8);
             const has_cleanup = h.pending != null;
             h.mutex.unlock();
             if (has_cleanup) h.drain();

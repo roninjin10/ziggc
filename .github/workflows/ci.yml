@@ -20,5 +20,5 @@ jobs:
           tar xf "$RUNNER_TEMP/zig.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/zig-x86_64-linux-0.15.2" >> "$GITHUB_PATH"
       - run: zig fmt --check .
-      - run: zig build test -Doptimize=${{ matrix.optimize }} --summary all
+      - run: zig build test example stress -Doptimize=${{ matrix.optimize }} --summary all
 
