@@ -26,6 +26,13 @@ pub const Cell = struct {
     grey_next: ?*Cell = null,
     cleanup: ?*Cleanup = null,
 
+    pub fn releaseInitial(cell: *Cell) void {
+        // The allocation may disappear immediately after the RMW.
+        const mask = cell.bit();
+        const old = cell.span.initial.fetchAnd(~mask, .acq_rel);
+        std.debug.assert(old & mask != 0);
+    }
+
     pub fn data(cell: *Cell) [*]u8 {
         return cell.span.memory.ptr + @as(usize, cell.index) * cell.span.stride;
     }
@@ -43,6 +50,12 @@ pub const Span = struct {
     valid: u64,
     lease_owner: ?*anyopaque = null,
     allocated: u64 = 0,
+    // Allocation handles from a lease have a dedicated root bit. Additional
+    // pins are counted separately on the intrusive root list.
+    initial: std.atomic.Value(u64) = .init(0),
+    snapshot: u64 = 0,
+    occupied_bytes: usize = 0,
+    cleanups: usize = 0,
     marked: u64 = 0,
     epoch: u64 = 0,
     prev: ?*Span = null,
@@ -139,6 +152,7 @@ pub const Pool = struct {
         p.serial = std.math.add(u64, p.serial, 1) catch @panic("GC generation counter exhausted");
         cell.* = .{ .span = s, .index = index, .bytes = bytes, .serial = p.serial, .trace = trace, .count = count };
         s.allocated |= cell.bit();
+        s.occupied_bytes += bytes;
         // A reused slot can still carry the previous occupant's mark.
         s.marked &= ~cell.bit();
         if (s.allocated == s.valid) p.unlinkFree(s);
@@ -156,10 +170,17 @@ pub const Pool = struct {
         return if (offset % s.stride < @max(cell.bytes, 1)) cell else null;
     }
 
+    pub fn emptySpan(p: *Pool, s: *Span) void {
+        if (s.allocated == s.valid) p.linkFree(s);
+        s.allocated = 0;
+        s.occupied_bytes = 0;
+    }
+
     pub fn freeSlot(p: *Pool, cell: *Cell) void {
         const s = cell.span;
         if (s.allocated == s.valid) p.linkFree(s);
         s.allocated &= ~cell.bit();
+        s.occupied_bytes -= cell.bytes;
     }
     pub fn destroySpan(p: *Pool, s: *Span) void {
         if (s.allocated != s.valid) p.unlinkFree(s);

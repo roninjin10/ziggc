@@ -2,20 +2,21 @@ const std = @import("std");
 const gc = @import("ziggc");
 const Node = struct { i: usize, child: ?*Node = null, pad: [48]u8 = @splat(0) };
 const alloc = std.heap.c_allocator;
-const Context = struct { heap: *gc.Heap, n: usize, sum: usize = 0 };
+const Context = struct { heap: *gc.Heap, n: usize, sum: usize align(128) = 0 };
 fn run(comptime managed: bool, c: *Context) void {
     const Ref = if (managed) gc.Root(*Node) else *Node;
     var cache: if (@hasDecl(gc, "MCache")) gc.MCache else void = undefined;
     if (managed and @hasDecl(gc, "MCache")) c.heap.attachThread(&cache);
     defer if (managed and @hasDecl(gc, "MCache")) cache.detach();
     var ring: [512]?Ref = @splat(null);
+    var sum: usize = 0;
     for (0..c.n) |i| {
         if (managed) {
             var child = c.heap.create(Node, .{ .i = i }) catch @panic("allocation");
             const parent = c.heap.create(Node, .{ .i = i, .child = child.ptr }) catch @panic("allocation");
             child.release();
             if (ring[i % ring.len]) |*r| {
-                c.sum += r.ptr.child.?.i;
+                sum += r.ptr.child.?.i;
                 r.release();
             }
             ring[i % ring.len] = parent;
@@ -25,7 +26,7 @@ fn run(comptime managed: bool, c: *Context) void {
             const parent = alloc.create(Node) catch @panic("allocation");
             parent.* = .{ .i = i, .child = child };
             if (ring[i % ring.len]) |r| {
-                c.sum += r.child.?.i;
+                sum += r.child.?.i;
                 alloc.destroy(r.child.?);
                 alloc.destroy(r);
             }
@@ -34,14 +35,15 @@ fn run(comptime managed: bool, c: *Context) void {
     }
     for (&ring) |*slot| if (slot.*) |*r| {
         if (managed) {
-            c.sum += r.ptr.child.?.i;
+            sum += r.ptr.child.?.i;
             r.release();
         } else {
-            c.sum += r.*.child.?.i;
+            sum += r.*.child.?.i;
             alloc.destroy(r.*.child.?);
             alloc.destroy(r.*);
         }
     };
+    c.sum = sum;
 }
 pub fn main() !void {
     var args = std.process.args();

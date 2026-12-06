@@ -8,7 +8,8 @@ pub const Options = struct {
     /// null corresponds to GOGC=off. The memory limit still applies.
     growth_percent: ?usize = 100,
     memory_limit: usize = std.math.maxInt(usize),
-    min_heap: usize = 256 * 1024,
+    /// Minimum growth goal per registered mutator (at least one).
+    min_heap: usize = 512 * 1024,
     assist_units: usize = 8,
 
     /// Called inside the heap mutex after a marking/sweeping slice. The
@@ -55,9 +56,10 @@ pub fn Root(comptime P: type) type {
     return struct {
         heap: *Heap,
         ptr: P,
+        initial: ?*Cell = null,
 
         pub fn release(r: *@This()) void {
-            r.heap.drop(@intFromPtr(r.ptr));
+            if (r.initial) |cell| cell.releaseInitial() else r.heap.drop(@intFromPtr(r.ptr));
             r.* = undefined;
         }
         pub fn clone(r: @This()) @This() {
@@ -89,9 +91,10 @@ pub fn SliceRoot(comptime T: type) type {
     return struct {
         heap: *Heap,
         items: []T,
+        initial: ?*Cell = null,
 
         pub fn release(r: *@This()) void {
-            r.heap.drop(@intFromPtr(r.items.ptr));
+            if (r.initial) |cell| cell.releaseInitial() else r.heap.drop(@intFromPtr(r.items.ptr));
             r.* = undefined;
         }
     };
@@ -101,7 +104,7 @@ const Lease = struct {
     span: ?*storage.Span = null,
     free: u64 = 0,
     pending: u64 = 0,
-    released: u64 = 0,
+    bytes: usize = 0,
     serial_base: u64 = 0,
 };
 
@@ -113,9 +116,11 @@ pub const MCache = struct {
     heap: *Heap,
     lock: std.Thread.Mutex = .{},
     leases: [storage.classes]Lease = @splat(.{}),
+    // Only prefetch mappings already available for reuse. Never map an
+    // extra page or turn a successful allocation into an OOM for prefetch.
+    spare: [storage.classes][7]Lease = @splat(@splat(.{})),
     next: ?*MCache = null,
     hits: usize = 0,
-
     pub fn detach(c: *MCache) void {
         std.debug.assert(local_cache == c);
         const h = c.heap;
@@ -126,12 +131,20 @@ pub const MCache = struct {
         while (link.* != c) link = &link.*.?.next;
         link.* = c.next;
         local_cache = null;
+        h.registered -= 1;
     }
 
     // Caller owns the cache lock. Only the owning mutator initializes payloads.
     fn take(c: *MCache, class: usize, comptime T: type, n: usize, bytes: usize, initial: T) ?SliceRoot(T) {
         const lease = &c.leases[class];
-        if (lease.free == 0) return null;
+        if (lease.free == 0) {
+            for (&c.spare[class]) |*candidate| {
+                if (candidate.free != 0) {
+                    std.mem.swap(Lease, lease, candidate);
+                    break;
+                }
+            } else return null;
+        }
         const index: u6 = @intCast(@ctz(lease.free));
         const span = lease.span.?;
         const cell = &span.cells[index];
@@ -140,55 +153,66 @@ pub const MCache = struct {
         if (@sizeOf(T) != 0) @memset(ptr[0..n], initial);
         lease.free &= lease.free - 1;
         lease.pending |= cell.bit();
-        return .{ .heap = c.heap, .items = ptr[0..n] };
+        lease.bytes += bytes;
+
+        return .{ .heap = c.heap, .items = ptr[0..n], .initial = cell };
     }
 
-    // Before publication a new cell has exactly one allocation root. Pin,
-    // weak, and cross-thread access all publish first. A release by the
-    // allocating thread can therefore cancel that root locally.
-    fn releasePending(c: *MCache, address: usize) bool {
-        c.lock.lock();
-        defer c.lock.unlock();
-        for (&c.leases) |*lease| {
-            if (lease.pending == 0) continue;
-            const s = lease.span.?;
-            const offset = address -% @intFromPtr(s.memory.ptr);
-            if (offset >= storage.page) continue;
-            const bit = @as(u64, 1) << @intCast(offset / s.stride);
-            if (lease.pending & bit == 0) return false;
-            std.debug.assert(lease.released & bit == 0);
-            lease.released |= bit;
-            return true;
-        }
-        return false;
-    }
-
-    // Lock order is heap, then cache. Published cells and roots subsequently
-    // follow the ordinary heap protocol, even if another thread owns a handle.
+    // Lock order is heap, then cache. The initial root lives in the span
+    // bitmap even after publication. Pin and weak promotion use counted roots.
     fn publish(c: *MCache, lease: *Lease, revoke: bool) void {
         const s = lease.span orelse return;
         const h = c.heap;
         var bits = lease.pending;
         s.allocated |= bits;
         s.marked &= ~bits;
-        while (bits != 0) : (bits &= bits - 1) {
-            const cell = &s.cells[@ctz(bits)];
-            h.counters.bytes += cell.bytes;
-            h.counters.objects += 1;
-            h.counters.allocations += 1;
-            if (lease.released & cell.bit() == 0) h.retain(cell);
+        const count = @popCount(bits);
+        h.counters.bytes += lease.bytes;
+        s.occupied_bytes += lease.bytes;
+        h.counters.objects += count;
+        h.counters.allocations += count;
+        switch (h.counters.phase) {
+            .idle => {},
+            .sweep => s.mark(bits, h.epoch),
+            .mark => while (bits != 0) : (bits &= bits - 1) h.shade(&s.cells[@ctz(bits)]),
         }
         lease.pending = 0;
-        lease.released = 0;
+        lease.bytes = 0;
         if (revoke) {
+            // Reserved bits outside allocated are invisible to lookup/stats.
+            // Clear unused reservations before taking a cycle snapshot.
+            _ = s.initial.fetchAnd(~lease.free, .acq_rel);
             h.pool.returnLease(s);
             lease.* = .{};
         }
     }
-    fn sync(c: *MCache, revoke: bool) void {
+    fn publishClass(c: *MCache, k: usize) void {
         c.lock.lock();
         defer c.lock.unlock();
+        c.publish(&c.leases[k], true);
+        for (&c.spare[k]) |*lease| c.publish(lease, true);
+    }
+
+    fn publishSpan(c: *MCache, span: *storage.Span, revoke: bool) void {
+        const k = span.class.?;
+        if (c.leases[k].span == span) return c.publish(&c.leases[k], revoke);
+        for (&c.spare[k]) |*lease| if (lease.span == span) return c.publish(lease, revoke);
+        unreachable;
+    }
+
+    fn setLease(c: *MCache, lease: *Lease, span: *storage.Span) void {
+        const pool = &c.heap.pool;
+        const serial = std.math.add(u64, pool.serial, 64) catch @panic("GC generation counter exhausted");
+        lease.* = .{ .span = span, .free = span.valid & ~span.allocated, .serial_base = pool.serial + 1 };
+        _ = span.initial.fetchOr(lease.free, .monotonic);
+        pool.serial = serial;
+    }
+
+    fn sync(c: *MCache, revoke: bool) void {
+        c.lock.lock();
         for (&c.leases) |*lease| c.publish(lease, revoke);
+        for (&c.spare) |*group| for (group) |*lease| c.publish(lease, revoke);
+        c.lock.unlock();
     }
 };
 
@@ -196,13 +220,16 @@ pub const Heap = struct {
     pool: storage.Pool,
     options: Options,
     caches: ?*MCache = null,
+    registered: usize = 0,
     mutex: std.Thread.Mutex = .{},
     cond: std.Thread.Condition = .{},
     worker: ?std.Thread = null,
     stopping: bool = false,
     epoch: u64 = 0,
+    recycle: bool = false,
     roots: ?*Cell = null,
     root_cursor: ?*Cell = null,
+    snapshot_cursor: ?*storage.Span = null,
     grey: ?*Cell = null,
     sweep_cursor: ?*storage.Span = null,
     pending: ?*storage.Cleanup = null,
@@ -215,12 +242,21 @@ pub const Heap = struct {
         h.stopBackground();
         if (local_cache) |c| if (c.heap == h) c.detach();
         std.debug.assert(h.caches == null);
-        while (h.pool.head) |s| {
-            var bits = s.allocated;
-            while (bits != 0) : (bits &= bits - 1) h.queueCleanup(&s.cells[@ctz(bits)]);
-            h.pool.destroySpan(s);
+        while (h.pool.head != null or h.pending != null) {
+            while (h.pool.head) |s| {
+                var bits = s.allocated;
+                while (bits != 0) : (bits &= bits - 1) h.queueCleanup(&s.cells[@ctz(bits)]);
+                h.pool.destroySpan(s);
+            }
+            // A detached callback may query the heap or allocate recursively.
+            h.roots = null;
+            h.root_cursor = null;
+            h.snapshot_cursor = null;
+            h.sweep_cursor = null;
+            h.grey = null;
+            h.counters = .{};
+            h.drain();
         }
-        h.drain();
         h.pool.pages.deinit(h.pool.meta);
         h.* = undefined;
     }
@@ -231,6 +267,7 @@ pub const Heap = struct {
         defer h.mutex.unlock();
         cache.* = .{ .heap = h, .next = h.caches };
         h.caches = cache;
+        h.registered += 1;
         local_cache = cache;
     }
 
@@ -244,7 +281,7 @@ pub const Heap = struct {
         if (span.lease_owner) |owner| {
             const cache: *MCache = @ptrCast(@alignCast(owner));
             cache.lock.lock();
-            cache.publish(&cache.leases[span.class.?], false);
+            cache.publishSpan(span, false);
             cache.lock.unlock();
         }
         return storage.Pool.findIn(span, address);
@@ -253,13 +290,20 @@ pub const Heap = struct {
     fn goal(h: *Heap) usize {
         const pct = h.options.growth_percent orelse return std.math.maxInt(usize);
         const growth = @as(u128, h.counters.last_live) * pct / 100;
-        return @max(h.options.min_heap, h.counters.last_live +| std.math.lossyCast(usize, growth));
+        return @max(h.options.min_heap *| @max(1, h.registered), h.counters.last_live +| std.math.lossyCast(usize, growth));
     }
     pub fn stats(h: *Heap) Stats {
         h.mutex.lock();
         defer h.mutex.unlock();
         h.syncCaches(false);
         var s = h.counters;
+        var span = h.pool.head;
+        while (span) |sp| : (span = sp.next) {
+            var bits = sp.initial.load(.acquire) & sp.allocated;
+            while (bits != 0) : (bits &= bits - 1) {
+                if (sp.cells[@ctz(bits)].roots == 0) s.rooted_objects += 1;
+            }
+        }
         s.goal = h.goal();
         s.reserved = h.pool.reserved;
         s.slot_metadata = h.pool.slot_metadata;
@@ -303,11 +347,10 @@ pub const Heap = struct {
         if (h.counters.phase == .mark) h.shade(c);
     }
     pub fn drop(h: *Heap, address: usize) void {
-        if (local_cache) |c| if (c.heap == h and c.releasePending(address)) return;
         h.mutex.lock();
         defer h.mutex.unlock();
         const c = h.find(address) orelse @panic("invalid GC root");
-        std.debug.assert(c.roots > 0);
+        if (c.roots == 0) return c.releaseInitial();
         if (h.counters.phase == .mark) h.shade(c);
         c.roots -= 1;
         if (c.roots != 0) return;
@@ -409,6 +452,11 @@ pub const Heap = struct {
         h.epoch += 1;
         h.counters.phase = .mark;
         h.root_cursor = h.roots;
+        // Leases are closed. A concurrent release linearizes on one side
+        // of this load. Once captured, the bit survives until it is shaded.
+        h.snapshot_cursor = h.pool.head;
+        var span = h.pool.head;
+        while (span) |sp| : (span = sp.next) sp.snapshot = sp.initial.load(.acquire);
         h.cond.signal();
     }
     pub fn startCycle(h: *Heap) void {
@@ -431,6 +479,7 @@ pub const Heap = struct {
             f.next = h.pending;
             h.pending = f;
             c.cleanup = null;
+            c.span.cleanups -= 1;
         }
     }
     fn work(h: *Heap, budget: usize) void {
@@ -440,6 +489,12 @@ pub const Heap = struct {
                 if (h.root_cursor) |root| {
                     h.root_cursor = root.root_next;
                     h.shade(root);
+                } else if (h.snapshot_cursor) |sp| {
+                    if (sp.snapshot != 0) {
+                        h.shade(&sp.cells[@ctz(sp.snapshot)]);
+                        sp.snapshot &= sp.snapshot - 1;
+                    }
+                    if (sp.snapshot == 0) h.snapshot_cursor = sp.next;
                 } else if (h.grey) |c| {
                     h.grey = c.grey_next;
                     if (c.cursor >= c.count) continue;
@@ -447,6 +502,10 @@ pub const Heap = struct {
                     c.cursor += 1;
                     if (c.cursor < c.count) h.greyPush(c);
                 } else {
+                    // New leases can contain marked parents whose initializers
+                    // still need scanning. Close publication before testing grey.
+                    h.syncCaches(true);
+                    if (h.grey != null) continue;
                     h.sweep_cursor = h.pool.head;
                     h.counters.phase = .sweep;
                 }
@@ -454,7 +513,20 @@ pub const Heap = struct {
             .sweep => {
                 if (h.sweep_cursor) |s| {
                     h.sweep_cursor = s.next;
+                    if (s.lease_owner) |owner| {
+                        const cache: *MCache = @ptrCast(@alignCast(owner));
+                        cache.lock.lock();
+                        cache.publishSpan(s, true);
+                        cache.lock.unlock();
+                    }
                     var dead = s.allocated & ~s.marks(h.epoch);
+                    if (dead == s.allocated and s.cleanups == 0) {
+                        h.counters.objects -= @popCount(dead);
+                        h.counters.reclaimed_bytes += s.occupied_bytes;
+                        h.counters.bytes -= s.occupied_bytes;
+                        h.pool.emptySpan(s);
+                        dead = 0;
+                    }
                     while (dead != 0) : (dead &= dead - 1) {
                         const c = &s.cells[@ctz(dead)];
                         std.debug.assert(c.roots == 0);
@@ -464,8 +536,12 @@ pub const Heap = struct {
                         h.counters.objects -= 1;
                         h.pool.freeSlot(c);
                     }
-                    if (s.allocated == 0) h.pool.destroySpan(s);
+                    // Reuse small mappings between automatic cycles. An explicit
+                    // cycle or finite memory limit always returns empty spans.
+                    if (s.allocated == 0 and (!h.recycle or s.class == null or h.pool.reserved > h.goal() +| h.goal() / 4)) h.pool.destroySpan(s);
                 } else {
+                    h.syncCaches(false);
+                    h.recycle = false;
                     h.counters.phase = .idle;
                     h.counters.cycles += 1;
                     h.counters.last_live = h.counters.bytes;
@@ -512,13 +588,19 @@ pub const Heap = struct {
 
     fn assist(h: *Heap, incoming: usize) void {
         h.mutex.lock();
+        h.assistLocked(incoming, 1);
+        const cleanup = h.pending != null;
+        h.mutex.unlock();
+        if (cleanup) h.drain();
+    }
+    fn assistLocked(h: *Heap, incoming: usize, weight: usize) void {
         const start = h.counters.phase == .idle and
             (h.counters.bytes +| incoming >= h.goal() or
                 h.pool.reserved +| h.pool.slot_metadata +| incoming >= h.options.memory_limit);
-        h.slice(start, @max(1, h.options.assist_units));
-        const has_cleanup = h.pending != null;
-        h.mutex.unlock();
-        if (has_cleanup) h.drain();
+        if (start) h.recycle = h.registered != 0 and h.options.memory_limit == std.math.maxInt(usize);
+        // One refill may publish 64 new grey objects. Even with a
+        // one-unit assist, allow progress past the newly published work.
+        h.slice(start, if (weight > 1) @max(2, h.options.assist_units) *| weight else @max(1, h.options.assist_units));
     }
     fn newCell(h: *Heap, len: usize, alignment: std.mem.Alignment, n: usize, trace: ?storage.Trace) !*Cell {
         const c = try h.pool.alloc(len, alignment, n, trace);
@@ -545,32 +627,34 @@ pub const Heap = struct {
         if (cache) |c| if (class) |k| {
             c.lock.lock();
             const result = c.take(k, T, n, bytes, initial);
-            const exhausted = c.leases[k].span != null;
             if (result != null) c.hits += 1;
             c.lock.unlock();
             if (result) |r| return r;
-            if (exhausted) {
-                h.mutex.lock();
-                c.lock.lock();
-                c.publish(&c.leases[k], true);
-                c.lock.unlock();
-                h.mutex.unlock();
-            }
         };
-        h.assist(bytes);
         h.mutex.lock();
         defer h.mutex.unlock();
-        if (h.counters.phase == .idle) {
-            if (cache) |c| if (class) |k| {
-                const span = try h.pool.lease(k, c);
-                const serial = std.math.add(u64, h.pool.serial, 64) catch @panic("GC generation counter exhausted");
-                c.lock.lock();
-                defer c.lock.unlock();
-                c.leases[k] = .{ .span = span, .free = span.valid & ~span.allocated, .serial_base = h.pool.serial + 1 };
-                h.pool.serial = serial;
-                return c.take(k, T, n, bytes, initial).?;
-            };
+        if (cache) |c| if (class) |k| c.publishClass(k);
+        h.assistLocked(bytes, if (cache != null and class != null) 64 else 1);
+        if (h.pending != null) {
+            h.mutex.unlock();
+            h.drain();
+            h.mutex.lock();
+            // A reentrant cleanup may have refilled this class.
+            if (cache) |c| if (class) |k| c.publishClass(k);
         }
+        if (cache) |c| if (class) |k| {
+            const span = try h.pool.lease(k, c);
+            c.lock.lock();
+            defer c.lock.unlock();
+            c.setLease(&c.leases[k], span);
+            if (h.registered > 1 and h.counters.phase == .idle and h.options.memory_limit == std.math.maxInt(usize)) {
+                for (&c.spare[k]) |*lease| {
+                    if (h.pool.available[k] == null) break;
+                    c.setLease(lease, h.pool.lease(k, c) catch unreachable);
+                }
+            }
+            return c.take(k, T, n, bytes, initial).?;
+        };
         const c = try h.newCell(bytes, .of(T), n, tracer(T));
         const ptr: [*]T = @ptrCast(@alignCast(c.data()));
         if (@sizeOf(T) != 0) @memset(ptr[0..n], initial);
@@ -578,7 +662,7 @@ pub const Heap = struct {
     }
     pub fn create(h: *Heap, comptime T: type, initial: T) !Root(*T) {
         const r = try h.many(T, 1, initial);
-        return .{ .heap = h, .ptr = @ptrCast(r.items.ptr) };
+        return .{ .heap = h, .ptr = @ptrCast(r.items.ptr), .initial = r.initial };
     }
 
     /// Detached cleanup has no access to the dead payload. The context must
@@ -592,6 +676,7 @@ pub const Heap = struct {
         const f = try h.pool.meta.create(storage.Cleanup);
         f.* = .{ .context = context, .run = run };
         c.cleanup = f;
+        c.span.cleanups += 1;
     }
 
     fn allocatorAlloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
@@ -607,8 +692,11 @@ pub const Heap = struct {
         h.mutex.lock();
         defer h.mutex.unlock();
         const c = h.find(@intFromPtr(buf.ptr)).?;
-        if (len > c.span.stride) return false;
+        // Shrinking would make an outstanding interior root impossible to
+        // release by address. Let the allocator move the buffer instead.
+        if (len > c.span.stride or (len < c.bytes and c.roots > 1)) return false;
         h.counters.bytes = h.counters.bytes - c.bytes + len;
+        c.span.occupied_bytes = c.span.occupied_bytes - c.bytes + len;
         c.bytes = len;
         return true;
     }

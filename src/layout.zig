@@ -71,7 +71,7 @@ fn active(comptime T: type, ptr: anytype, v: Visitor) void {
     switch (@typeInfo(T)) {
         .pointer => |p| {
             if (p.size == .slice) {
-                if (ptr.len != 0) v.edge(@intFromPtr(ptr.ptr));
+                if (p.sentinel_ptr != null or ptr.len != 0) v.edge(@intFromPtr(ptr.ptr));
             } else v.edge(@intFromPtr(ptr.*));
         },
         .array => |a| for (0..a.len) |i| active(a.child, &ptr[i], v),

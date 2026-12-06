@@ -483,3 +483,188 @@ test "detaching on worker exit publishes live allocations for another thread" {
     h.collect();
     try eq(0, h.stats().spans);
 }
+
+test "zero length sentinel slice owns its terminator through nested layouts" {
+    var h = manual();
+    defer h.deinit();
+    const U = union(enum) { text: ?[:0]u8, none };
+    const Box = struct { data: [2]?U align(64), extra: ?[*]u8 align(16) = null };
+    var bytes = try h.many(u8, 1, 0);
+    const w = h.weak(bytes.items.ptr);
+    var box = try h.create(Box, .{ .data = .{ null, .{ .text = bytes.items[0..0 :0] } } });
+    bytes.release();
+    h.collect();
+    var check = w.lock().?;
+    check.release();
+    try eq(0, box.ptr.data[1].?.text.?[0]);
+    h.store(&box.ptr.data[1], .none);
+    h.collect();
+    try expect(w.lock() == null);
+    box.release();
+}
+
+test "raw shrink cannot strand an interior root" {
+    var h = manual();
+    defer h.deinit();
+    const a = h.allocator();
+    const buf = try a.alloc(u8, 64);
+    var pin = h.pin(&buf[48]).?;
+    try expect(!a.resize(buf, 8));
+    pin.release();
+    try expect(a.resize(buf, 8));
+    a.free(buf[0..8]);
+    h.collect();
+    try eq(0, h.stats().objects);
+}
+
+test "detached cleanup can allocate and collect during teardown" {
+    const Ctx = struct {
+        h: *gc.Heap,
+        calls: usize = 0,
+        fn call(raw: *anyopaque) void {
+            const ctx: *@This() = @ptrCast(@alignCast(raw));
+            ctx.calls += 1;
+            var root = ctx.h.create(usize, 99) catch unreachable;
+            ctx.h.collect();
+            std.debug.assert(root.ptr.* == 99);
+            root.release();
+        }
+    };
+    var h = manual();
+    var ctx: Ctx = .{ .h = &h };
+    const n = try h.create(Node, .{ .id = 2 });
+    try h.onCleanup(n.ptr, &ctx, Ctx.call);
+    h.startCycle();
+    _ = h.step(1);
+    h.deinit();
+    try eq(1, ctx.calls);
+}
+
+test "cache batches published releases and flushes before the next snapshot" {
+    var h = manual();
+    defer h.deinit();
+    var cache: gc.MCache = undefined;
+    h.attachThread(&cache);
+    defer cache.detach();
+    var roots: [64]gc.Root(*Node) = undefined;
+    for (&roots, 0..) |*r, i| r.* = try h.create(Node, .{ .id = i });
+    try eq(64, h.stats().rooted_objects);
+    h.mutex.lock();
+    for (&roots) |*r| r.release();
+    h.mutex.unlock();
+    h.collect();
+    try eq(0, h.stats().objects);
+}
+
+test "cached metadata failures unwind leases and preserve earlier roots" {
+    const Case = struct {
+        fn run(a: std.mem.Allocator) !void {
+            var h = gc.Heap.init(a, .{});
+            defer h.deinit();
+            var cache: gc.MCache = undefined;
+            h.attachThread(&cache);
+            defer cache.detach();
+            var anchor = try h.create(Node, .{ .id = 11 });
+            defer anchor.release();
+            for (0..250) |i| {
+                var x = try h.create(Node, .{ .id = i, .next = anchor.ptr });
+                x.release();
+            }
+            h.collect();
+            try eq(1, h.stats().objects);
+        }
+    };
+    try std.testing.checkAllAllocationFailures(std.testing.allocator, Case.run, .{});
+}
+
+test "leased initializers survive mark termination, sweep and remote release" {
+    var h = manual();
+    defer h.deinit();
+    var cache: gc.MCache = undefined;
+    h.attachThread(&cache);
+    defer cache.detach();
+    // Keep the collector busy across a refill.
+    h.options.assist_units = 1;
+    var pad = try h.many(?*Node, 512, null);
+    defer pad.release();
+
+    var live = try h.create(Node, .{ .id = 17 });
+    const w = live.weak();
+    const ptr = live.ptr;
+    live.release();
+    h.startCycle();
+    var parent = try h.create(Node, .{ .id = 10, .next = ptr });
+    try eq(gc.Phase.mark, h.stats().phase);
+    while (h.step(1) == .mark) {}
+    var mid = try h.create(Node, .{ .id = 1, .next = parent.ptr });
+    const t = try std.Thread.spawn(.{}, gc.Root(*Node).release, .{&parent});
+    t.join();
+    h.collect();
+    var pinned = w.lock().?;
+    try eq(17, mid.ptr.next.?.next.?.id);
+    pinned.release();
+    mid.release();
+    h.collect();
+    try expect(w.lock() == null);
+}
+
+test "concurrent cache refill, release, snapshot and detachment under churn" {
+    const Worker = struct {
+        fn run(h: *gc.Heap) void {
+            var cache: gc.MCache = undefined;
+            h.attachThread(&cache);
+            defer cache.detach();
+            var ring: [127]?gc.Root(*Node) = @splat(null);
+            for (0..16384) |i| {
+                var child = h.create(Node, .{ .id = i }) catch unreachable;
+                const parent = h.create(Node, .{ .id = i, .next = child.ptr }) catch unreachable;
+                child.release();
+                const slot = &ring[i % ring.len];
+                if (slot.*) |*old| {
+                    if (old.ptr.next.?.id != i - ring.len) @panic("lost child");
+                    old.release();
+                }
+                slot.* = parent;
+                if (i % 1019 == 0) _ = h.stats();
+            }
+            for (&ring) |*slot| if (slot.*) |*r| r.release();
+        }
+    };
+    var h = gc.Heap.init(std.testing.allocator, .{ .min_heap = 65536 });
+    defer h.deinit();
+    try h.startBackground();
+    var threads: [4]std.Thread = undefined;
+    var started: usize = 0;
+    {
+        errdefer for (threads[0..started]) |thread| thread.join();
+        for (&threads) |*t| {
+            t.* = try std.Thread.spawn(.{}, Worker.run, .{&h});
+            started += 1;
+        }
+    }
+    for (threads) |t| t.join();
+    h.collect();
+    try eq(0, h.stats().objects);
+    try eq(0, h.stats().reserved);
+    try eq(4 * 16384 * 2, h.stats().allocations);
+}
+
+test "packed, extern and mutually recursive layout paths" {
+    const Types = struct {
+        const A = struct { b: ?*B = null };
+        const B = extern struct { a: *A };
+        const P = packed struct { flag: bool, next: *B };
+    };
+    var h = manual();
+    defer h.deinit();
+    var a = try h.create(Types.A, .{});
+    var b = try h.create(Types.B, .{ .a = a.ptr });
+    h.store(&a.ptr.b, b.ptr);
+    var p = try h.create(Types.P, .{ .flag = false, .next = b.ptr });
+    a.release();
+    b.release();
+    h.collect();
+    try eq(3, h.stats().objects);
+    try expect(p.ptr.next.a.b.? == p.ptr.next);
+    p.release();
+}
