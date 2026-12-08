@@ -1,6 +1,6 @@
 # Writing .zgc modules
 
-Use `gc fn` wherever the compiler should manage roots and writes. A plain `fn` uses ordinary Zig semantics, including in the same file. The only new token sequence is the function modifier. `pub gc fn` exports a normal Zig function. An unannotated stock Zig file translates byte for byte. The host tool uses Zig 0.15.2's tokenizer and AST. The target compiler, calling conventions and pointer representation are stock Zig.
+Use `gc fn` wherever the compiler should manage roots and writes. A plain `fn` uses ordinary Zig semantics, including in the same file. The only new token sequence is the function modifier. `pub gc fn` exports a normal Zig function. An unannotated stock Zig file translates byte for byte. The host tool uses Zig 0.17.1's tokenizer and AST. The target compiler, calling conventions and pointer representation are stock Zig.
 
 ```zig
 const gc = @import("ziggc");

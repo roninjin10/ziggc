@@ -45,14 +45,14 @@ fn run(comptime managed: bool, c: *Context) void {
     };
     c.sum = sum;
 }
-pub fn main() !void {
-    var args = std.process.args();
+pub fn main(init: std.process.Init) !void {
+    var args = try init.minimal.args.iterateAllocator(init.arena.allocator());
     _ = args.skip();
     const mode = args.next() orelse "gc";
     const threads = try std.fmt.parseUnsigned(usize, args.next() orelse "1", 10);
     const n = try std.fmt.parseUnsigned(usize, args.next() orelse "100000", 10);
     if (threads < 1 or threads > 4 or n == 0 or n > 1000000) return error.BadArguments;
-    var h = gc.Heap.init(alloc, .{});
+    var h = gc.Heap.init(alloc, .{ .io = init.io });
     defer h.deinit();
     const worker = std.mem.eql(u8, mode, "gc-bg");
     const managed = worker or std.mem.eql(u8, mode, "gc");
@@ -60,7 +60,7 @@ pub fn main() !void {
     if (worker) try h.startBackground();
     var th: [4]std.Thread = undefined;
     var ctx: [4]Context = undefined;
-    var timer = try std.time.Timer.start();
+    const started_at = std.Io.Clock.awake.now(init.io);
     {
         var started: usize = 0;
         errdefer for (th[0..started]) |t| t.join();
@@ -76,6 +76,6 @@ pub fn main() !void {
     }
     if (managed) h.collect();
     if (worker) h.stopBackground();
-    const ns = timer.read();
+    const ns: u64 = @intCast(started_at.durationTo(std.Io.Clock.awake.now(init.io)).toNanoseconds());
     std.debug.print("mode={s} mutators={d} pairs_per_thread={d} elapsed_ns={d} objects_per_s={d}\n", .{ mode, threads, n, ns, n * threads * 2 * std.time.ns_per_s / ns });
 }

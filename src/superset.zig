@@ -213,7 +213,7 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
         previous = tok;
     }
     if (marked.count() == 0) return src;
-    const t = try Ast.parse(a, src, .zig);
+    const t = try Ast.parse(a, src, .{});
     if (t.errors.len != 0) {
         for (t.errors) |e| {
             var message: std.Io.Writer.Allocating = .init(a);
@@ -228,7 +228,7 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
     var l = Lower{ .a = a, .t = t, .path = path, .prefix = prefix };
     var scopes: std.ArrayList(Scope) = .empty;
     for (1..t.nodes.len) |i| {
-        const n: Index = @enumFromInt(i);
+        const n: Index = @fromBackingInt(@intCast(i));
         var buf: [2]Index = undefined;
         if (t.nodeTag(n) == .fn_decl) {
             const proto = t.fullFnProto(buf[0..1], n).?;
@@ -250,7 +250,7 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
     std.mem.sort(Scope, scopes.items, {}, Scope.before);
     for (scopes.items) |s| @memset(enabled[s.start .. s.end + 1], s.result);
     for (1..t.nodes.len) |i| {
-        const n: Index = @enumFromInt(i);
+        const n: Index = @fromBackingInt(@intCast(i));
         if (enabled[t.nodeMainToken(n)]) |result| try l.bodyNode(n, result);
     }
     std.mem.sort(Edit, l.edits.items, {}, Edit.before);
@@ -266,24 +266,22 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
     return out.written();
 }
 
-pub fn main() !void {
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var args = try std.process.argsWithAllocator(a);
+pub fn main(init: std.process.Init) !void {
+    const a = init.arena.allocator();
+    var args = try init.minimal.args.iterateAllocator(a);
     _ = args.skip();
     const arg = args.next() orelse return usage();
     const pretty = std.mem.eql(u8, arg, "--pretty");
     const path = if (pretty) args.next() orelse return usage() else arg;
     const dest = args.next() orelse return usage();
     if (args.next() != null) return usage();
-    const input = try std.fs.cwd().readFileAllocOptions(a, path, std.math.maxInt(u32), null, .of(u8), 0);
+    const input = try std.Io.Dir.cwd().readFileAllocOptions(init.io, path, a, .limited(std.math.maxInt(u32)), .of(u8), 0);
     const out = lower(a, path, input) catch |err| switch (err) {
         error.InvalidSource => std.process.exit(1),
         else => return err,
     };
-    const bytes = if (pretty) try (try Ast.parse(a, try a.dupeZ(u8, out), .zig)).renderAlloc(a) else out;
-    try std.fs.cwd().writeFile(.{ .sub_path = dest, .data = bytes });
+    const bytes = if (pretty) try (try Ast.parse(a, try a.dupeSentinel(u8, out, 0), .{})).renderAlloc(a) else out;
+    try std.Io.Dir.cwd().writeFile(init.io, .{ .sub_path = dest, .data = bytes });
 }
 fn usage() error{InvalidArguments} {
     std.debug.print("usage: zgc [--pretty] INPUT.zgc OUTPUT.zig\n", .{});

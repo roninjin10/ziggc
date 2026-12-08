@@ -9,7 +9,7 @@ pub fn build(b: *std.Build) void {
     if (tsan) gc.link_libc = true;
     const host = b.graph.host.result;
     // On native GNU/Linux x86_64 the direct backend can link this host tool
-    // with system libc alone. Keep target modules on the user's chosen backend.
+    // with system libc. Keep target modules on the user's chosen backend.
     const direct = host.cpu.arch == .x86_64 and host.os.tag == .linux and host.abi == .gnu;
     const zgc = b.addExecutable(.{ .name = "zgc", .use_llvm = if (direct) false else null, .root_module = b.createModule(.{
         .root_source_file = b.path("src/superset.zig"),
@@ -18,7 +18,6 @@ pub fn build(b: *std.Build) void {
         .link_libc = if (direct) true else null,
         .strip = if (direct) true else null,
     }) });
-    if (direct) zgc.bundle_compiler_rt = false;
     b.installArtifact(zgc);
     var self: std.Build.Dependency = .{ .builder = b };
     const suite = addSupersetModule(b, &self, .{ .source_dir = b.path("examples/managed"), .root = "graphs.zgc", .target = target, .optimize = optimize });
@@ -76,10 +75,10 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "ziggc", .module = gc }},
     }) });
     const scale_run = b.addRunArtifact(scale);
-    if (b.args) |args| scale_run.addArgs(args);
+    scale_run.addPassthruArgs();
     b.step("scale", "Shared heap rolling windows: gc|gc-bg|manual, threads, pairs per thread").dependOn(&scale_run.step);
     const run_bench = b.addRunArtifact(benchmark);
-    if (b.args) |args| run_bench.addArgs(args);
+    run_bench.addPassthruArgs();
     b.step("bench", "Run the rolling-window benchmark (gc or manual, optional count)").dependOn(&run_bench.step);
 }
 

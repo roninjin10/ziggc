@@ -11,8 +11,8 @@ fn total(first: ?*const Entry) u64 {
     return sum;
 }
 
-pub fn main() !void {
-    var h = gc.Heap.init(std.heap.smp_allocator, try gc.Options.fromEnv());
+pub fn main(init: std.process.Init) !void {
+    var h = gc.Heap.init(std.heap.smp_allocator, try gc.Options.fromEnv(init.environ_map));
     defer h.deinit();
     var head = try h.create(?*Entry, null);
     defer head.release();

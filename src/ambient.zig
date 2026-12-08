@@ -112,7 +112,7 @@ pub const Slot = struct {
     refresh: *const fn (*Slot) void,
 
     pub fn bind(s: *Slot, ptr: anytype) void {
-        const T = @TypeOf(ptr.*);
+        const T = @typeInfo(@TypeOf(ptr)).pointer.child;
         if (comptime !runtimeEdges(T)) return;
         const frame = top.?;
         s.* = .{ .next = frame.slots, .owner = frame, .address = @intFromPtr(ptr), .size = @sizeOf(T), .pins = .{}, .refresh = struct {

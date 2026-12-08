@@ -19,11 +19,11 @@ fn containsEdges(comptime T: type) bool {
         .optional => |o| containsEdges(o.child),
         .error_union => |e| containsEdges(e.payload),
         .@"struct" => |s| blk: {
-            for (s.fields) |f| if (!f.is_comptime and containsEdges(f.type)) break :blk true;
+            for (s.field_types, s.field_attrs) |Field, attrs| if (!attrs.@"comptime" and containsEdges(Field)) break :blk true;
             break :blk false;
         },
         .@"union" => |u| blk: {
-            for (u.fields) |f| if (containsEdges(f.type)) break :blk true;
+            for (u.field_types) |Field| if (containsEdges(Field)) break :blk true;
             break :blk false;
         },
         else => false,
@@ -37,14 +37,14 @@ fn hasStaticMap(comptime T: type, comptime offset: usize) bool {
     return switch (@typeInfo(T)) {
         .pointer => |p| p.size != .slice and offset % word == 0 and @sizeOf(T) == word,
         .optional => |o| switch (@typeInfo(o.child)) {
-            .pointer => |p| !p.is_allowzero and (p.size == .one or p.size == .many) and
+            .pointer => |p| !p.attrs.@"allowzero" and (p.size == .one or p.size == .many) and
                 @sizeOf(T) == word and hasStaticMap(o.child, offset),
             else => false,
         },
         .array => |a| hasStaticMap(a.child, offset) and (a.len <= 1 or @sizeOf(a.child) % word == 0),
         .@"struct" => |s| blk: {
             if (s.layout == .@"packed") break :blk false;
-            for (s.fields) |f| if (!f.is_comptime and !hasStaticMap(f.type, offset + @offsetOf(T, f.name))) break :blk false;
+            for (s.field_types, s.field_names, s.field_attrs) |Field, name, attrs| if (!attrs.@"comptime" and !hasStaticMap(Field, offset + @offsetOf(T, name))) break :blk false;
             break :blk true;
         },
         else => false,
@@ -58,7 +58,7 @@ fn fill(comptime T: type, comptime offset: usize, bits: anytype) void {
         .optional => |o| fill(o.child, offset, bits),
         .array => |a| for (0..a.len) |i| fill(a.child, offset + i * @sizeOf(a.child), bits),
         .@"struct" => |s| {
-            for (s.fields) |f| if (!f.is_comptime) fill(f.type, offset + @offsetOf(T, f.name), bits);
+            for (s.field_types, s.field_names, s.field_attrs) |Field, name, attrs| if (!attrs.@"comptime") fill(Field, offset + @offsetOf(T, name), bits);
         },
         else => unreachable,
     }
@@ -81,8 +81,8 @@ fn active(comptime T: type, ptr: anytype, v: Visitor) void {
         },
         .optional => |o| if (ptr.*) |*x| active(o.child, x, v),
         .error_union => |e| if (ptr.*) |*x| active(e.payload, x, v) else |_| {},
-        .@"struct" => |s| inline for (s.fields) |f| {
-            if (!f.is_comptime and comptime containsEdges(f.type)) active(f.type, &@field(ptr.*, f.name), v);
+        .@"struct" => |s| inline for (s.field_types, s.field_names, s.field_attrs) |Field, name, attrs| {
+            if (!attrs.@"comptime" and comptime containsEdges(Field)) active(Field, &@field(ptr.*, name), v);
         },
         .@"union" => |u| {
             if (u.tag_type == null) @compileError("GC tracing needs a tagged union for pointer-bearing variants: " ++ @typeName(T));
@@ -100,7 +100,8 @@ pub fn Layout(comptime T: type) type {
         pub const is_static = hasStaticMap(T, 0);
         pub const bitmap = blk: {
             @setEvalBranchQuota(10000000);
-            var bits = [_]u64{0} ** (if (has_edges and is_static) std.math.divCeil(usize, @sizeOf(T), word * 64) catch unreachable else 0);
+            const n = if (has_edges and is_static) std.math.divCeil(usize, @sizeOf(T), word * 64) catch unreachable else 0;
+            var bits: [n]u64 = @splat(0);
             if (is_static and has_edges) fill(T, 0, &bits);
             break :blk bits;
         };

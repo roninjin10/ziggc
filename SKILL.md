@@ -5,7 +5,7 @@ description: Integrate or modify the ziggc garbage collector for stock Zig, incl
 
 # Working with ziggc
 
-Use Zig 0.15.2 and import the package module named `ziggc`. The downstream smoke test creates a consumer project from scratch. [Package integration](tools/check-package.sh) · [Installation](README.md)
+Use Zig 0.17.1 and import the package module named `ziggc`. The downstream smoke test creates a consumer project from scratch. [Package integration](tools/check-package.sh) · [Installation](README.md)
 
 ## Managed source modules
 

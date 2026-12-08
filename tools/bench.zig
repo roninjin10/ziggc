@@ -24,11 +24,12 @@ fn distribution(label: []const u8, samples: []u64) void {
     });
 }
 
-fn highWaterKiB() !usize {
+fn highWaterKiB(io: std.Io) !usize {
     var buf: [8192]u8 = undefined;
-    const f = try std.fs.openFileAbsolute("/proc/self/status", .{});
-    defer f.close();
-    const n = try f.readAll(&buf);
+    const f = try std.Io.Dir.openFileAbsolute(io, "/proc/self/status", .{});
+    defer f.close(io);
+    var reader = f.readerStreaming(io, &.{});
+    const n = try reader.interface.readSliceShort(&buf);
     var lines = std.mem.splitScalar(u8, buf[0..n], '\n');
     while (lines.next()) |line| {
         if (std.mem.startsWith(u8, line, "VmHWM:")) {
@@ -39,12 +40,12 @@ fn highWaterKiB() !usize {
     return error.InvalidProc;
 }
 
-fn run(comptime managed: bool, n: usize, worker: bool) !void {
+fn run(comptime managed: bool, n: usize, worker: bool, io: std.Io) !void {
     const latency = try alloc.alloc(u64, n);
     defer alloc.free(latency);
     var pauses: Samples = .{ .values = try alloc.alloc(u64, n * 3 + 4096) };
     defer alloc.free(pauses.values);
-    var h = gc.Heap.init(alloc, .{ .pause_observer = .{ .context = &pauses, .record = Samples.pause } });
+    var h = gc.Heap.init(alloc, .{ .io = io, .pause_observer = .{ .context = &pauses, .record = Samples.pause } });
     defer h.deinit();
     var cache: gc.MCache = undefined;
     if (managed) h.attachThread(&cache);
@@ -56,12 +57,12 @@ fn run(comptime managed: bool, n: usize, worker: bool) !void {
     var peak_requested: usize = 0;
     var peak_mapped: usize = 0;
     var peak_metadata: usize = 0;
-    var timer = try std.time.Timer.start();
+    const started = std.Io.Clock.awake.now(io);
     for (0..n) |i| {
-        const at = timer.read();
+        const at = std.Io.Clock.awake.now(io);
         if (managed) {
             var child = try h.create(Node, .{ .id = i });
-            latency[i] = timer.read() - at;
+            latency[i] = @intCast(at.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
             const parent = try h.create(Node, .{ .id = i, .child = child.ptr });
             child.release();
             if (ring[i % window]) |*old| {
@@ -78,7 +79,7 @@ fn run(comptime managed: bool, n: usize, worker: bool) !void {
         } else {
             const child = try alloc.create(Node);
             child.* = .{ .id = i };
-            latency[i] = timer.read() - at;
+            latency[i] = @intCast(at.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
             const parent = try alloc.create(Node);
             parent.* = .{ .id = i, .child = child };
             if (ring[i % window]) |old| {
@@ -103,8 +104,8 @@ fn run(comptime managed: bool, n: usize, worker: bool) !void {
     }
     if (managed) h.collect();
     if (worker) h.stopBackground();
-    const elapsed = timer.read();
-    const rss = try highWaterKiB();
+    const elapsed: u64 = @intCast(started.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds());
+    const rss = try highWaterKiB(io);
     if (checksum != n * (n - 1) / 2) return error.BadChecksum;
     std.debug.print("mode={s} transactions={d} node_bytes={d} elapsed_ns={d} objects_per_s={d} checksum={d} process_hwm_kib={d}\n", .{ if (worker) "gc-bg" else if (managed) "gc" else "manual", n, @sizeOf(Node), elapsed, n * 2 * std.time.ns_per_s / elapsed, checksum, rss });
     distribution("child_alloc", latency);
@@ -114,14 +115,14 @@ fn run(comptime managed: bool, n: usize, worker: bool) !void {
     }
 }
 
-pub fn main() !void {
-    var it = std.process.args();
+pub fn main(init: std.process.Init) !void {
+    var it = try init.minimal.args.iterateAllocator(init.arena.allocator());
     _ = it.skip();
     const mode = it.next() orelse "gc";
     const n = if (it.next()) |s| try std.fmt.parseUnsigned(usize, s, 10) else 100000;
     if (n == 0 or n > 1000000) return error.InvalidCount;
-    if (std.mem.eql(u8, mode, "gc")) return run(true, n, false);
-    if (std.mem.eql(u8, mode, "gc-bg")) return run(true, n, true);
-    if (std.mem.eql(u8, mode, "manual")) return run(false, n, false);
+    if (std.mem.eql(u8, mode, "gc")) return run(true, n, false, init.io);
+    if (std.mem.eql(u8, mode, "gc-bg")) return run(true, n, true, init.io);
+    if (std.mem.eql(u8, mode, "manual")) return run(false, n, false, init.io);
     return error.ExpectedGcOrManual;
 }

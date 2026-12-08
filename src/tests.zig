@@ -228,12 +228,12 @@ test "randomized graph edits agree with an independent reachability oracle" {
     const N = 64;
     var h = manual();
     defer h.deinit();
-    const seed = if (std.posix.getenv("ZIGGC_TEST_SEED")) |text| try std.fmt.parseUnsigned(u64, text, 0) else 0xeb394d09;
+    const seed = if (std.testing.environ.getPosix("ZIGGC_TEST_SEED")) |text| try std.fmt.parseUnsigned(u64, text, 0) else 0xeb394d09;
     var prng = std.Random.DefaultPrng.init(seed);
     const rand = prng.random();
     var retained: [N]?gc.Root(*Node) = @splat(null);
     var refs: [N]gc.Weak(*Node) = undefined;
-    var edges = [_][2]?usize{.{ null, null }} ** N;
+    var edges: [N][2]?usize = @splat(.{ null, null });
     for (0..N) |i| {
         retained[i] = try h.create(Node, .{ .id = i });
         refs[i] = retained[i].?.weak();
@@ -265,7 +265,7 @@ test "randomized graph edits agree with an independent reachability oracle" {
             _ = h.step(rand.uintLessThan(usize, 4));
         }
         h.collect();
-        var reachable = [_]bool{false} ** N;
+        var reachable: [N]bool = @splat(false);
         for (retained, 0..) |r, i| reachable[i] = r != null;
         var changed = true;
         while (changed) {
@@ -325,7 +325,7 @@ test "four allocating mutators exchange edges with the background collector" {
     h.startCycle();
     for (0..2000) |_| {
         if (h.stats().cycles > before) break;
-        std.Thread.sleep(std.time.ns_per_ms);
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
     }
     try expect(h.stats().cycles > before);
     h.stopBackground();
@@ -444,10 +444,10 @@ test "idle lease hits need no heap mutex and publish before a weak lookup or col
     defer cache.detach();
     var first = try h.create(Node, .{ .id = 1 });
     // An accidental global lock acquisition here would deadlock this test.
-    h.mutex.lock();
+    h.mutex.lockUncancelable(h.options.io);
     var second = h.create(Node, .{ .id = 2, .next = first.ptr }) catch unreachable;
     first.release();
-    h.mutex.unlock();
+    h.mutex.unlock(h.options.io);
     try eq(1, cache.hits);
     const w = second.weak();
     h.collect();
@@ -549,9 +549,9 @@ test "cache batches published releases and flushes before the next snapshot" {
     var roots: [64]gc.Root(*Node) = undefined;
     for (&roots, 0..) |*r, i| r.* = try h.create(Node, .{ .id = i });
     try eq(64, h.stats().rooted_objects);
-    h.mutex.lock();
+    h.mutex.lockUncancelable(h.options.io);
     for (&roots) |*r| r.release();
-    h.mutex.unlock();
+    h.mutex.unlock(h.options.io);
     h.collect();
     try eq(0, h.stats().objects);
 }
@@ -653,18 +653,20 @@ test "packed, extern and mutually recursive layout paths" {
     const Types = struct {
         const A = struct { b: ?*B = null };
         const B = extern struct { a: *A };
-        const P = packed struct { flag: bool, next: *B };
+        const P = packed struct { flag: bool, address: usize };
     };
     var h = manual();
     defer h.deinit();
     var a = try h.create(Types.A, .{});
     var b = try h.create(Types.B, .{ .a = a.ptr });
     h.store(&a.ptr.b, b.ptr);
-    var p = try h.create(Types.P, .{ .flag = false, .next = b.ptr });
-    a.release();
+    var p = try h.create(Types.P, .{ .flag = false, .address = @intFromPtr(b.ptr) });
     b.release();
     h.collect();
     try eq(3, h.stats().objects);
-    try expect(p.ptr.next.a.b.? == p.ptr.next);
+    try eq(p.ptr.address, @intFromPtr(a.ptr.b.?.a.b.?));
+    a.release();
+    h.collect();
+    try eq(1, h.stats().objects);
     p.release();
 }

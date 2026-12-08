@@ -3,18 +3,19 @@
 const std = @import("std");
 const gc = @import("ziggc");
 
-fn rss() !usize {
+fn rss(io: std.Io) !usize {
     var buf: [256]u8 = undefined;
-    const file = try std.fs.openFileAbsolute("/proc/self/statm", .{});
-    defer file.close();
-    const n = try file.readAll(&buf);
+    const file = try std.Io.Dir.openFileAbsolute(io, "/proc/self/statm", .{});
+    defer file.close(io);
+    var reader = file.readerStreaming(io, &.{});
+    const n = try reader.interface.readSliceShort(&buf);
     var tokens = std.mem.tokenizeAny(u8, buf[0..n], " \n");
     _ = tokens.next();
     return (try std.fmt.parseInt(usize, tokens.next() orelse return error.InvalidStatm, 10)) * std.heap.pageSize();
 }
 
-pub fn main() !void {
-    const options = try gc.Options.fromEnv();
+pub fn main(init: std.process.Init) !void {
+    const options = try gc.Options.fromEnv(init.environ_map);
     // CI also checks the actual process environment path, including GOGC=off.
     if (options.growth_percent != null or options.memory_limit != 4 * 1024 * 1024) return error.ExpectedStressEnvironment;
     var h = gc.Heap.init(std.heap.smp_allocator, options);
@@ -30,7 +31,7 @@ pub fn main() !void {
         std.mem.doNotOptimizeAway(buf.items[bytes - 1]);
         buf.release();
         if (i % 257 == 0) {
-            const sample = try rss();
+            const sample = try rss(init.io);
             const s = h.stats();
             if (i < iterations / 4) warm = @max(warm, sample) else max_rss = @max(max_rss, sample);
             max_bytes = @max(max_bytes, s.bytes);

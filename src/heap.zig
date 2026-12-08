@@ -5,6 +5,9 @@ const Cell = storage.Cell;
 const Allocator = std.mem.Allocator;
 
 pub const Options = struct {
+    /// The clock and synchronization backend must be usable from all mutator threads.
+    /// By default use blocking platform primitives without an asynchronous worker pool.
+    io: std.Io = std.Io.Threaded.global_single_threaded.io(),
     /// null corresponds to GOGC=off. The memory limit still applies.
     growth_percent: ?usize = 100,
     memory_limit: usize = std.math.maxInt(usize),
@@ -16,10 +19,10 @@ pub const Options = struct {
     /// observer must be bounded and must never call back into the heap.
     pause_observer: ?struct { context: *anyopaque, record: *const fn (*anyopaque, u64) void } = null,
 
-    pub fn fromEnv() !Options {
+    pub fn fromEnv(environ: *const std.process.Environ.Map) !Options {
         var opt: Options = .{};
-        if (std.posix.getenv("GOGC")) |s| opt.growth_percent = if (std.ascii.eqlIgnoreCase(s, "off")) null else try std.fmt.parseUnsigned(usize, s, 10);
-        if (std.posix.getenv("GOMEMLIMIT")) |s| opt.memory_limit = try parseLimit(s);
+        if (environ.get("GOGC")) |s| opt.growth_percent = if (std.ascii.eqlIgnoreCase(s, "off")) null else try std.fmt.parseUnsigned(usize, s, 10);
+        if (environ.get("GOMEMLIMIT")) |s| opt.memory_limit = try parseLimit(s);
         return opt;
     }
     pub fn parseLimit(s: []const u8) !usize {
@@ -78,8 +81,8 @@ pub fn Weak(comptime P: type) type {
 
         pub fn lock(w: @This()) ?Root(P) {
             const h = w.heap;
-            h.mutex.lock();
-            defer h.mutex.unlock();
+            h.mutex.lockUncancelable(h.options.io);
+            defer h.mutex.unlock(h.options.io);
             const cell = h.find(w.address) orelse return null;
             if (cell.serial != w.serial or !h.accessible(cell)) return null;
             h.retain(cell);
@@ -114,7 +117,7 @@ threadlocal var local_cache: ?*MCache = null;
 /// defer detach before that stack frame exits. The collector never follows TLS.
 pub const MCache = struct {
     heap: *Heap,
-    lock: std.Thread.Mutex = .{},
+    lock: std.Io.Mutex = .init,
     leases: [storage.classes]Lease = @splat(.{}),
     // Only prefetch mappings already available for reuse. Never map an
     // extra page or turn a successful allocation into an OOM for prefetch.
@@ -124,8 +127,8 @@ pub const MCache = struct {
     pub fn detach(c: *MCache) void {
         std.debug.assert(local_cache == c);
         const h = c.heap;
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         c.sync(true);
         var link = &h.caches;
         while (link.* != c) link = &link.*.?.next;
@@ -187,8 +190,8 @@ pub const MCache = struct {
         }
     }
     fn publishClass(c: *MCache, k: usize) void {
-        c.lock.lock();
-        defer c.lock.unlock();
+        c.lock.lockUncancelable(c.heap.options.io);
+        defer c.lock.unlock(c.heap.options.io);
         c.publish(&c.leases[k], true);
         for (&c.spare[k]) |*lease| c.publish(lease, true);
     }
@@ -209,10 +212,10 @@ pub const MCache = struct {
     }
 
     fn sync(c: *MCache, revoke: bool) void {
-        c.lock.lock();
+        c.lock.lockUncancelable(c.heap.options.io);
         for (&c.leases) |*lease| c.publish(lease, revoke);
         for (&c.spare) |*group| for (group) |*lease| c.publish(lease, revoke);
-        c.lock.unlock();
+        c.lock.unlock(c.heap.options.io);
     }
 };
 
@@ -221,8 +224,8 @@ pub const Heap = struct {
     options: Options,
     caches: ?*MCache = null,
     registered: usize = 0,
-    mutex: std.Thread.Mutex = .{},
-    cond: std.Thread.Condition = .{},
+    mutex: std.Io.Mutex = .init,
+    cond: std.Io.Condition = .init,
     worker: ?std.Thread = null,
     stopping: bool = false,
     epoch: u64 = 0,
@@ -263,8 +266,8 @@ pub const Heap = struct {
 
     pub fn attachThread(h: *Heap, cache: *MCache) void {
         if (local_cache != null) @panic("thread already has a GC allocation cache");
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         cache.* = .{ .heap = h, .next = h.caches };
         h.caches = cache;
         h.registered += 1;
@@ -280,9 +283,9 @@ pub const Heap = struct {
         const span = h.pool.pages.get(address / storage.page) orelse return null;
         if (span.lease_owner) |owner| {
             const cache: *MCache = @ptrCast(@alignCast(owner));
-            cache.lock.lock();
+            cache.lock.lockUncancelable(cache.heap.options.io);
             cache.publishSpan(span, false);
-            cache.lock.unlock();
+            cache.lock.unlock(cache.heap.options.io);
         }
         return storage.Pool.findIn(span, address);
     }
@@ -293,8 +296,8 @@ pub const Heap = struct {
         return @max(h.options.min_heap *| @max(1, h.registered), h.counters.last_live +| std.math.lossyCast(usize, growth));
     }
     pub fn stats(h: *Heap) Stats {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         h.syncCaches(false);
         var s = h.counters;
         var span = h.pool.head;
@@ -347,8 +350,8 @@ pub const Heap = struct {
         if (h.counters.phase == .mark) h.shade(c);
     }
     pub fn drop(h: *Heap, address: usize) void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(address) orelse @panic("invalid GC root");
         if (c.roots == 0) return c.releaseInitial();
         if (h.counters.phase == .mark) h.shade(c);
@@ -360,16 +363,16 @@ pub const Heap = struct {
         h.counters.rooted_objects -= 1;
     }
     pub fn pin(h: *Heap, ptr: anytype) ?Root(@TypeOf(ptr)) {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(@intFromPtr(ptr)) orelse return null;
         if (!h.accessible(c)) return null;
         h.retain(c);
         return .{ .heap = h, .ptr = ptr };
     }
     pub fn weak(h: *Heap, ptr: anytype) Weak(@TypeOf(ptr)) {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const address = @intFromPtr(ptr);
         const c = h.find(address) orelse @panic("weak expects a live GC pointer");
         return .{ .heap = h, .address = address, .serial = c.serial };
@@ -378,8 +381,8 @@ pub const Heap = struct {
     /// Atomically read an optional managed pointer and acquire its root.
     /// Keep the object containing the field rooted throughout the call.
     pub fn acquire(h: *Heap, field: anytype) ?Root(@typeInfo(@TypeOf(field.*)).optional.child) {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const ptr = field.* orelse return null;
         const c = h.find(@intFromPtr(ptr)) orelse return null;
         if (!h.accessible(c)) return null;
@@ -389,8 +392,8 @@ pub const Heap = struct {
 
     /// Replace an initialized field or aggregate with the collector lock held.
     pub fn store(h: *Heap, dest: anytype, value: @TypeOf(dest.*)) void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         if (h.counters.phase == .mark) {
             const T = @TypeOf(value);
             const old = dest.*;
@@ -403,8 +406,8 @@ pub const Heap = struct {
     /// Classify and update under the same mutex as the marker. Unmanaged
     /// destinations may be uninitialized, so never read their previous bits.
     pub fn assign(h: *Heap, dest: anytype, value: @TypeOf(dest.*)) bool {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         // Opaque allocator buffers can contain uninitialized bytes. They
         // have no outgoing collector edges even when viewed through a cast.
         const managed = if (h.find(@intFromPtr(dest))) |c| c.trace != null else false;
@@ -421,16 +424,16 @@ pub const Heap = struct {
     pub fn listBuffer(h: *Heap, comptime T: type, capacity: usize) !SliceRoot(T) {
         const bytes = std.math.mul(usize, capacity, @sizeOf(T)) catch return error.OutOfMemory;
         h.assist(bytes);
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const cell = try h.newCell(bytes, .of(T), 0, tracer(T));
         const ptr: [*]T = @ptrCast(@alignCast(cell.data()));
         return .{ .heap = h, .items = ptr[0..capacity] };
     }
 
     pub fn appendElement(h: *Heap, comptime T: type, buf: []T, value: T) void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(@intFromPtr(buf.ptr)).?;
         std.debug.assert(c.count < buf.len);
         if (h.counters.phase == .mark) layout.Layout(T).trace(&value, h.visitor());
@@ -438,8 +441,8 @@ pub const Heap = struct {
         c.count += 1;
     }
     pub fn popElement(h: *Heap, comptime T: type, buf: []T) T {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(@intFromPtr(buf.ptr)).?;
         c.count -= 1;
         const value = buf[c.count];
@@ -457,21 +460,22 @@ pub const Heap = struct {
         h.snapshot_cursor = h.pool.head;
         var span = h.pool.head;
         while (span) |sp| : (span = sp.next) sp.snapshot = sp.initial.load(.acquire);
-        h.cond.signal();
+        h.cond.signal(h.options.io);
     }
     pub fn startCycle(h: *Heap) void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         if (h.counters.phase == .idle) h.slice(true, 0);
     }
     fn slice(h: *Heap, start: bool, budget: usize) void {
         if (!start and h.counters.phase == .idle) return;
-        var timer: ?std.time.Timer = if (h.options.pause_observer != null) std.time.Timer.start() catch null else null;
+        const start_time = if (h.options.pause_observer != null) std.Io.Clock.awake.now(h.options.io) else null;
         if (start) h.begin();
         h.work(budget);
-        if (timer) |*t| {
+        if (start_time) |timestamp| {
             const observer = h.options.pause_observer.?;
-            observer.record(observer.context, t.read());
+            const elapsed = timestamp.durationTo(std.Io.Clock.awake.now(h.options.io));
+            observer.record(observer.context, @intCast(elapsed.toNanoseconds()));
         }
     }
     fn queueCleanup(h: *Heap, c: *Cell) void {
@@ -515,9 +519,9 @@ pub const Heap = struct {
                     h.sweep_cursor = s.next;
                     if (s.lease_owner) |owner| {
                         const cache: *MCache = @ptrCast(@alignCast(owner));
-                        cache.lock.lock();
+                        cache.lock.lockUncancelable(cache.heap.options.io);
                         cache.publishSpan(s, true);
-                        cache.lock.unlock();
+                        cache.lock.unlock(cache.heap.options.io);
                     }
                     var dead = s.allocated & ~s.marks(h.epoch);
                     if (dead == s.allocated and s.cleanups == 0) {
@@ -552,45 +556,45 @@ pub const Heap = struct {
 
     fn drain(h: *Heap) void {
         while (true) {
-            h.mutex.lock();
+            h.mutex.lockUncancelable(h.options.io);
             const f = h.pending orelse {
-                h.mutex.unlock();
+                h.mutex.unlock(h.options.io);
                 return;
             };
             h.pending = f.next;
             const action = f.*;
             h.pool.meta.destroy(f);
-            h.mutex.unlock();
+            h.mutex.unlock(h.options.io);
             action.run(action.context);
         }
     }
     pub fn step(h: *Heap, budget: usize) Phase {
-        h.mutex.lock();
+        h.mutex.lockUncancelable(h.options.io);
         h.slice(false, budget);
         const phase = h.counters.phase;
         const has_cleanup = h.pending != null;
-        h.mutex.unlock();
+        h.mutex.unlock(h.options.io);
         if (has_cleanup) h.drain();
         return phase;
     }
     /// Complete a cycle whose root snapshot follows this call's entry.
     pub fn collect(h: *Heap) void {
-        h.mutex.lock();
+        h.mutex.lockUncancelable(h.options.io);
         const target = h.counters.cycles + @as(u64, if (h.counters.phase == .idle) 1 else 2);
         while (h.counters.cycles < target) {
             h.slice(h.counters.phase == .idle, 16);
-            h.mutex.unlock();
+            h.mutex.unlock(h.options.io);
             h.drain();
-            h.mutex.lock();
+            h.mutex.lockUncancelable(h.options.io);
         }
-        h.mutex.unlock();
+        h.mutex.unlock(h.options.io);
     }
 
     fn assist(h: *Heap, incoming: usize) void {
-        h.mutex.lock();
+        h.mutex.lockUncancelable(h.options.io);
         h.assistLocked(incoming, 1);
         const cleanup = h.pending != null;
-        h.mutex.unlock();
+        h.mutex.unlock(h.options.io);
         if (cleanup) h.drain();
     }
     fn assistLocked(h: *Heap, incoming: usize, weight: usize) void {
@@ -625,27 +629,27 @@ pub const Heap = struct {
         const class = storage.Pool.sizeClass(bytes, .of(T));
         const cache = if (local_cache) |c| if (c.heap == h) c else null else null;
         if (cache) |c| if (class) |k| {
-            c.lock.lock();
+            c.lock.lockUncancelable(c.heap.options.io);
             const result = c.take(k, T, n, bytes, initial);
             if (result != null) c.hits += 1;
-            c.lock.unlock();
+            c.lock.unlock(c.heap.options.io);
             if (result) |r| return r;
         };
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         if (cache) |c| if (class) |k| c.publishClass(k);
         h.assistLocked(bytes, if (cache != null and class != null) 64 else 1);
         if (h.pending != null) {
-            h.mutex.unlock();
+            h.mutex.unlock(h.options.io);
             h.drain();
-            h.mutex.lock();
+            h.mutex.lockUncancelable(h.options.io);
             // A reentrant cleanup may have refilled this class.
             if (cache) |c| if (class) |k| c.publishClass(k);
         }
         if (cache) |c| if (class) |k| {
             const span = try h.pool.lease(k, c);
-            c.lock.lock();
-            defer c.lock.unlock();
+            c.lock.lockUncancelable(c.heap.options.io);
+            defer c.lock.unlock(c.heap.options.io);
             c.setLease(&c.leases[k], span);
             if (h.registered > 1 and h.counters.phase == .idle and h.options.memory_limit == std.math.maxInt(usize)) {
                 for (&c.spare[k]) |*lease| {
@@ -668,8 +672,8 @@ pub const Heap = struct {
     /// Detached cleanup has no access to the dead payload. The context must
     /// outlive the callback. Exactly one registration per allocation.
     pub fn onCleanup(h: *Heap, ptr: anytype, context: *anyopaque, run: *const fn (*anyopaque) void) !void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(@intFromPtr(ptr)) orelse return error.UnknownObject;
         if (!h.accessible(c)) return error.UnknownObject;
         if (c.cleanup != null) return error.AlreadyRegistered;
@@ -682,15 +686,15 @@ pub const Heap = struct {
     fn allocatorAlloc(ctx: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
         const h: *Heap = @ptrCast(@alignCast(ctx));
         h.assist(len);
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.newCell(len, alignment, 0, null) catch return null;
         return c.data();
     }
     fn allocatorResize(ctx: *anyopaque, buf: []u8, _: std.mem.Alignment, len: usize, _: usize) bool {
         const h: *Heap = @ptrCast(@alignCast(ctx));
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         const c = h.find(@intFromPtr(buf.ptr)).?;
         // Shrinking would make an outstanding interior root impossible to
         // release by address. Let the allocator move the buffer instead.
@@ -712,46 +716,46 @@ pub const Heap = struct {
     }
 
     pub fn startBackground(h: *Heap) !void {
-        h.mutex.lock();
-        defer h.mutex.unlock();
+        h.mutex.lockUncancelable(h.options.io);
+        defer h.mutex.unlock(h.options.io);
         if (h.worker != null) return error.AlreadyStarted;
         h.stopping = false;
         h.worker = try std.Thread.spawn(.{}, background, .{h});
     }
     fn background(h: *Heap) void {
         while (true) {
-            h.mutex.lock();
-            while (!h.stopping and h.counters.phase == .idle) h.cond.wait(&h.mutex);
+            h.mutex.lockUncancelable(h.options.io);
+            while (!h.stopping and h.counters.phase == .idle) h.cond.waitUncancelable(h.options.io, &h.mutex);
             if (h.stopping) {
-                h.mutex.unlock();
+                h.mutex.unlock(h.options.io);
                 return;
             }
             h.slice(false, 8);
             const has_cleanup = h.pending != null;
-            h.mutex.unlock();
+            h.mutex.unlock(h.options.io);
             if (has_cleanup) h.drain();
             std.Thread.yield() catch {};
         }
     }
     pub fn stopBackground(h: *Heap) void {
-        h.mutex.lock();
+        h.mutex.lockUncancelable(h.options.io);
         if (h.stopping) {
-            while (h.stopping) h.cond.wait(&h.mutex);
-            h.mutex.unlock();
+            while (h.stopping) h.cond.waitUncancelable(h.options.io, &h.mutex);
+            h.mutex.unlock(h.options.io);
             return;
         }
         const t = h.worker orelse {
-            h.mutex.unlock();
+            h.mutex.unlock(h.options.io);
             return;
         };
         h.stopping = true;
-        h.cond.signal();
-        h.mutex.unlock();
+        h.cond.signal(h.options.io);
+        h.mutex.unlock(h.options.io);
         t.join();
-        h.mutex.lock();
+        h.mutex.lockUncancelable(h.options.io);
         h.worker = null;
         h.stopping = false;
-        h.cond.broadcast();
-        h.mutex.unlock();
+        h.cond.broadcast(h.options.io);
+        h.mutex.unlock(h.options.io);
     }
 };

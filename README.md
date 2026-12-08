@@ -1,6 +1,6 @@
 # ziggc
 
-Write ordinary Zig types, build a cycle with a field assignment, and keep it alive in a list or map. In a `.zgc` module, `gc fn` gives each call an exact shadow-root frame and inserts typed write barriers. A plain `.zig` module can use the same heap with explicit handles. Both compile with stock Zig **0.15.2**.
+Write ordinary Zig types, build a cycle with a field assignment, and keep it alive in a list or map. In a `.zgc` module, `gc fn` gives each call an exact shadow-root frame and inserts typed write barriers. A plain `.zig` module can use the same heap with explicit handles. Both compile with stock Zig **0.17.1**.
 
 | Managed Zig (`.zgc`) | Stock Zig (`.zig`) |
 | --- | --- |
@@ -57,8 +57,8 @@ const std = @import("std");
 const gc = @import("ziggc");
 const Node = struct { value: u32, next: ?*Node = null };
 
-pub fn main() !void {
-    var heap = gc.Heap.init(std.heap.smp_allocator, try gc.Options.fromEnv());
+pub fn main(init: std.process.Init) !void {
+    var heap = gc.Heap.init(std.heap.smp_allocator, try gc.Options.fromEnv(init.environ_map));
     defer heap.deinit();
 
     var first = try heap.create(Node, .{ .value = 1 });
@@ -96,7 +96,7 @@ The JSON example uses a normal `ArenaAllocator` backed by the GC allocator and c
 
 ## Pacing and concurrency
 
-Passing `try gc.Options.fromEnv()` reads `GOGC` and `GOMEMLIMIT`. Defaults are 100 percent growth, a 512 KiB minimum heap goal per registered mutator (at least one), and an unlimited soft memory budget. `GOGC=off` disables the growth trigger. `GOMEMLIMIT` accepts bytes or a `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix. A memory limit can start a collection even with growth disabled. An application can also pass explicit options to `Heap.init`.
+Passing `try gc.Options.fromEnv(init.environ_map)` reads `GOGC` and `GOMEMLIMIT`. Defaults are 100 percent growth, a 512 KiB minimum heap goal per registered mutator (at least one), and an unlimited soft memory budget. `GOGC=off` disables the growth trigger. `GOMEMLIMIT` accepts bytes or a `B`, `KiB`, `MiB`, `GiB` or `TiB` suffix. A memory limit can start a collection even with growth disabled. An application can also pass explicit options to `Heap.init`.
 
 Allocating threads assist active collections. `try heap.startBackground()` adds a worker that advances the same mark and sweep queues. `startCycle()` and `step(units)` expose deterministic scheduling. `collect()` finishes a cycle whose root scan begins after the call starts. `stats()` reports phase, goals, occupied bytes, rooted objects, spans, mapped bytes, slot metadata and collection totals.
 
