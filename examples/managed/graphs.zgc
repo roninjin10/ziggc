@@ -402,3 +402,98 @@ test "tombstones and replacement agree with a bounded key oracle" {
         }
     }
 }
+
+fn liveObjects() usize {
+    gc.collect();
+    return gc.currentHeap().stats().objects;
+}
+
+gc fn readValue(n: *Node) i64 {
+    return n.value;
+}
+
+gc fn loopBreaks() !usize {
+    var i: usize = 0;
+    while (i < 100) : (i += 1) {
+        const n = try gc.new(Node, .{ .value = 1 });
+        if (i == 99) break;
+        while (true) {
+            if (n.value == 1) break;
+        }
+    }
+    return liveObjects();
+}
+
+gc fn loopCalls() !usize {
+    var total: i64 = 0;
+    for (0..100) |i| {
+        const n = try gc.new(Node, .{ .value = @intCast(i) });
+        total += readValue(n);
+        if (@mod(readValue(n), 2) == 0) continue;
+        total += 1;
+    }
+    try std.testing.expectEqual(5000, total);
+    return liveObjects();
+}
+
+gc fn loopInnerBlock() !usize {
+    for (0..100) |i| {
+        const n = try gc.new(Node, .{ .value = @intCast(i) });
+        const even = blk: {
+            break :blk @mod(n.value, 2) == 0;
+        };
+        if (even) continue;
+    }
+    return liveObjects();
+}
+
+test "plain breaks release loop locals" {
+    try gc.init(std.testing.allocator, .{ .growth_percent = null });
+    defer gc.deinit();
+    try std.testing.expectEqual(0, try loopBreaks());
+}
+
+test "call temporaries end on fallthrough and continue" {
+    try gc.init(std.testing.allocator, .{ .growth_percent = null });
+    defer gc.deinit();
+    try std.testing.expectEqual(0, try loopCalls());
+}
+
+test "a labeled break inside a loop need not retain outer locals" {
+    try gc.init(std.testing.allocator, .{ .growth_percent = null });
+    defer gc.deinit();
+    try std.testing.expectEqual(0, try loopInnerBlock());
+}
+
+gc fn loopResult() !i64 {
+    const box: struct { node: *Node } = while (true) {
+        defer gc.collect();
+        const n = try gc.new(Node, .{ .value = 9 });
+        break .{ .node = n };
+    };
+    try std.testing.expectEqual(1, liveObjects());
+    return box.node.value;
+}
+
+test "a break result stays rooted across loop defers" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try std.testing.expectEqual(9, try loopResult());
+}
+
+gc fn comptimeCounter() usize {
+    var total: usize = 0;
+    {
+        comptime var i: usize = 0;
+        inline while (i < 3) : (i += 1) total += i;
+    }
+    var i: usize = 4;
+    i += 1;
+    return total + i;
+}
+
+test "comptime counters keep stock Zig semantics" {
+    try gc.init(std.testing.allocator, .{});
+    defer gc.deinit();
+    try std.testing.expectEqual(8, comptimeCounter());
+}

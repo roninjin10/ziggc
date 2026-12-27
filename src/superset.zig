@@ -31,6 +31,8 @@ const Lower = struct {
     path: []const u8,
     prefix: []const u8,
     edits: std.ArrayList(Edit) = .empty,
+    value_jumps: std.ArrayList(u32) = .empty,
+    comptime_vars: std.ArrayList(struct { name: u32, end: u32 }) = .empty,
     fn fmt(l: *Lower, comptime format: []const u8, args: anytype) ![]const u8 {
         return std.fmt.allocPrint(l.a, format, args);
     }
@@ -79,12 +81,57 @@ const Lower = struct {
         return l.fmt(" {s}.result(@TypeOf({s}({s})), ", .{ frame, l.t.tokenSlice(proto.name_token.?), args.written() });
     }
 
+    // Whether a valued break or continue can leave this body. Its result may
+    // contain a local's edges, so those pins must outlive the local's slot.
+    fn escapes(l: *Lower, body: Index) bool {
+        var buf: [2]Index = undefined;
+        const first = if (l.t.blockStatements(&buf, body) != null) l.t.nodeMainToken(body) else l.t.firstToken(body);
+        for (l.value_jumps.items) |jump| {
+            if (jump >= first and jump <= l.t.lastToken(body) and !l.targetsInnerBlock(jump, first)) return true;
+        }
+        return false;
+    }
+    fn targetsInnerBlock(l: *Lower, jump: u32, first: u32) bool {
+        if (l.t.tokenTag(jump + 1) != .colon) return false;
+        const label = l.t.tokenSlice(jump + 2);
+        var depth: usize = 0;
+        var tok = jump;
+        while (tok > first) : (tok -= 1) switch (l.t.tokenTag(tok)) {
+            .r_brace => depth += 1,
+            .l_brace => if (depth != 0) {
+                depth -= 1;
+            } else if (l.t.tokenTag(tok - 1) == .colon and std.mem.eql(u8, l.t.tokenSlice(tok - 2), label)) return true,
+            else => {},
+        };
+        return false;
+    }
+    fn mayPin(l: *Lower, first: u32, stop: u32) bool {
+        const tags = l.t.tokens.items(.tag)[first..stop];
+        return std.mem.indexOfScalar(std.zig.Token.Tag, tags, .l_paren) != null or
+            std.mem.indexOfScalar(std.zig.Token.Tag, tags, .keyword_break) != null;
+    }
+    // Bound temporaries to one iteration, including after a continue.
+    fn loopScope(l: *Lower, body: Index) !void {
+        var buf: [2]Index = undefined;
+        if (l.t.blockStatements(&buf, body) == null or l.escapes(body)) return;
+        const brace = l.t.nodeMainToken(body);
+        if (!l.mayPin(brace, l.t.lastToken(body))) return;
+        const mark = try l.fmt("{s}loop{d}", .{ l.prefix, brace });
+        try l.insert(l.end(brace), try l.fmt(" const {s} = " ++ rt ++ ".tempMark(); defer " ++ rt ++ ".finishTemps({s}); ", .{ mark, mark }));
+    }
+    fn isComptimeVar(l: *Lower, token: u32) bool {
+        for (l.comptime_vars.items) |v| {
+            if (token > v.name and token <= v.end and std.mem.eql(u8, l.t.tokenSlice(token), l.t.tokenSlice(v.name))) return true;
+        }
+        return false;
+    }
+
     fn bind(l: *Lower, name_token: u32, pos: usize, block: Index) !void {
         const name = l.t.tokenSlice(name_token);
         if (std.mem.eql(u8, name, "_")) return;
-        const has_break = std.mem.indexOfScalar(std.zig.Token.Tag, l.t.tokens.items(.tag)[l.t.firstToken(block)..l.t.lastToken(block)], .keyword_break) != null;
+        const can_escape = l.escapes(block);
         const slot = try l.fmt("{s}slot{d}", .{ l.prefix, name_token });
-        try l.insert(pos, try l.fmt(" var {s}: " ++ rt ++ ".Slot = undefined; {s}.bind(&{s}); defer {s}.unbind(@TypeOf({s}), {}); ", .{ slot, slot, name, slot, name, has_break }));
+        try l.insert(pos, try l.fmt(" var {s}: " ++ rt ++ ".Slot = undefined; {s}.bind(&{s}); defer {s}.unbind(@TypeOf({s}), {}); ", .{ slot, slot, name, slot, name, can_escape }));
     }
     fn captures(l: *Lower, first: u32, body: Index) !void {
         var buf: [2]Index = undefined;
@@ -113,6 +160,7 @@ const Lower = struct {
         var buf: [2]Index = undefined;
         if (t.blockStatements(&buf, node)) |stmts| for (stmts) |stmt| {
             const decl = t.fullVarDecl(stmt);
+            if (decl) |v| if (v.comptime_token != null) continue;
             const semi = t.lastToken(stmt) + 1;
             if (t.tokenTag(semi) != .semicolon) continue;
             switch (t.nodeTag(stmt)) {
@@ -121,9 +169,7 @@ const Lower = struct {
             }
             // An ordinary scalar store introduces no runtime calls or
             // temporaries. Only expressions that can produce temps get a mark.
-            const tags = t.tokens.items(.tag)[t.firstToken(stmt)..semi];
-            const needs_mark = std.mem.indexOfScalar(std.zig.Token.Tag, tags, .l_paren) != null or
-                std.mem.indexOfScalar(std.zig.Token.Tag, tags, .keyword_break) != null;
+            const needs_mark = l.mayPin(t.firstToken(stmt), semi);
             const mark = try l.fmt("{s}mark{d}", .{ l.prefix, semi });
             if (needs_mark) {
                 try l.insert(t.tokenStart(t.firstToken(stmt)), try l.fmt("const {s} = " ++ rt ++ ".tempMark(); ", .{mark}));
@@ -164,8 +210,14 @@ const Lower = struct {
             };
         }
         if (t.fullIf(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.then_expr);
-        if (t.fullWhile(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.then_expr);
-        if (t.fullFor(node)) |v| try l.captures(v.payload_token, v.ast.then_expr);
+        if (t.fullWhile(node)) |v| {
+            if (v.payload_token) |tok| try l.captures(tok, v.ast.then_expr);
+            try l.loopScope(v.ast.then_expr);
+        }
+        if (t.fullFor(node)) |v| {
+            try l.captures(v.payload_token, v.ast.then_expr);
+            try l.loopScope(v.ast.then_expr);
+        }
         if (t.fullSwitchCase(node)) |v| if (v.payload_token) |tok| try l.captures(tok, v.ast.target_expr);
         if (t.nodeTag(node) == .@"return" and t.nodeData(node).opt_node.unwrap() != null) {
             try l.insert(l.end(t.nodeMainToken(node)), result);
@@ -192,6 +244,7 @@ const Lower = struct {
         };
         const pair = t.nodeData(node).node_and_node;
         if (std.mem.eql(u8, t.getNodeSource(pair[0]), "_")) return;
+        if (t.nodeTag(pair[0]) == .identifier and l.isComptimeVar(t.firstToken(pair[0]))) return;
         const eq = t.nodeMainToken(node);
         try l.insert(t.tokenStart(t.firstToken(pair[0])), try std.mem.concat(l.a, u8, &.{ rt, op }));
         l.edits.items[l.edits.items.len - 1].priority = 3;
@@ -230,6 +283,14 @@ fn lower(a: Allocator, path: []const u8, src: [:0]u8) ![]const u8 {
     for (1..t.nodes.len) |i| {
         const n: Index = @fromBackingInt(@intCast(i));
         var buf: [2]Index = undefined;
+        if (t.blockStatements(&buf, n)) |stmts| for (stmts) |stmt| {
+            const decl = t.fullVarDecl(stmt) orelse continue;
+            if (decl.comptime_token != null) try l.comptime_vars.append(a, .{ .name = decl.ast.mut_token + 1, .end = t.lastToken(n) });
+        };
+        switch (t.nodeTag(n)) {
+            .@"break", .@"continue" => if (t.nodeData(n).opt_token_and_opt_node[1].unwrap() != null) try l.value_jumps.append(a, t.nodeMainToken(n)),
+            else => {},
+        }
         if (t.nodeTag(n) == .fn_decl) {
             const proto = t.fullFnProto(buf[0..1], n).?;
             const body = t.nodeData(n).node_and_node[1];
