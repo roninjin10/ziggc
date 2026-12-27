@@ -670,3 +670,48 @@ test "packed, extern and mutually recursive layout paths" {
     try eq(1, h.stats().objects);
     p.release();
 }
+
+test "managed list keeps a popped edge until the expression ends and reuses the slot" {
+    const ambient = @import("ambient.zig");
+    const List = @import("collections.zig").List(*Node);
+    try ambient.init(std.testing.allocator, .{ .growth_percent = null });
+    defer ambient.deinit();
+
+    const list = try List.init();
+    const mark = ambient.tempMark();
+    const first = try ambient.new(Node, .{ .id = 1 });
+    const second = try ambient.new(Node, .{ .id = 2 });
+    const left = ambient.currentHeap().weak(first);
+    const right = ambient.currentHeap().weak(second);
+    try list.append(first);
+    try list.append(second);
+    // From here on the list is the only root for its elements.
+    ambient.finishTemps(mark);
+    ambient.collect();
+
+    const popped = list.pop().?;
+    try eq(1, list.items().len);
+    ambient.collect();
+    var held = right.lock() orelse return error.PoppedValueLost;
+    try eq(popped, held.ptr);
+    try eq(2, held.ptr.id);
+    held.release();
+    ambient.finishTemps(mark);
+    ambient.collect();
+    try expect(right.lock() == null);
+
+    const replacement = try ambient.new(Node, .{ .id = 3 });
+    const last = ambient.currentHeap().weak(replacement);
+    try list.append(replacement);
+    ambient.finishTemps(mark);
+    ambient.collect();
+    try eq(2, list.items().len);
+    try eq(1, list.items()[0].id);
+    try eq(3, list.items()[1].id);
+    try expect(right.lock() == null);
+    list.clear();
+    ambient.collect();
+    try expect(left.lock() == null);
+    try expect(last.lock() == null);
+    try expect(list.pop() == null);
+}
