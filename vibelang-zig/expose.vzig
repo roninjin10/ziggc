@@ -1,0 +1,9 @@
+expose init
+expose deinit
+expose currentHeap
+expose new
+expose make
+expose collect
+expose assign
+expose Frame
+expose Slot

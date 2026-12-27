@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "forms": {
+    "expose": {
+      "fields": {
+        "name": "id"
+      },
+      "key": "name",
+      "emit": "pub const $name = ambient.$name;\n"
+    }
+  },
+  "regions": [
+    {
+      "source": "vibelang-zig/expose.vzig",
+      "file": "src/root.zig",
+      "form": "expose",
+      "start": 18,
+      "lines": 9
+    }
+  ]
+}
