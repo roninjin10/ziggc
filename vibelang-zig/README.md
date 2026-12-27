@@ -1,6 +1,8 @@
 # VibeLang Zig pilot for ziggc
 
-The [manifest](../vibelang-zig.json) describes 1 regions on [the baseline](https://github.com/roninjin10/ziggc/tree/fac3a34d8e894644dc2824a9f83e3e97c101a211). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+The [manifest](../vibelang-zig.json) describes one region on [the baseline](https://github.com/roninjin10/ziggc/tree/fac3a34d8e894644dc2824a9f83e3e97c101a211). Each declaration expands into the existing Zig at the specified lines. This is an opt-in experiment. The ordinary build still uses the tracked Zig directly.
+
+The first declaration in [expose.vzig](expose.vzig) is `expose init`. Its layout and field checks come from the form in the manifest.
 
 ## Reproduce
 
