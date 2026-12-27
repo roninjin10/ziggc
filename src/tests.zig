@@ -671,6 +671,36 @@ test "packed, extern and mutually recursive layout paths" {
     p.release();
 }
 
+test "managed map retains live values across deletions, rehash and collection" {
+    const ambient = @import("ambient.zig");
+    const Map = @import("collections.zig").Map(usize, *Node);
+    try ambient.init(std.testing.allocator, .{ .growth_percent = null });
+    defer ambient.deinit();
+
+    const map = try Map.init();
+    const mark = ambient.tempMark();
+    for (0..64) |i| try map.put(i, try ambient.new(Node, .{ .id = i }));
+    const removed = ambient.currentHeap().weak(map.get(0).?);
+    for (0..32) |i| try expect(map.remove(2 * i));
+    ambient.finishTemps(mark);
+    ambient.collect();
+    try expect(removed.lock() == null);
+    try eq(32, map.count);
+
+    for (64..160) |i| try map.put(i, try ambient.new(Node, .{ .id = i }));
+    ambient.finishTemps(mark);
+    ambient.collect();
+    try eq(128, map.count);
+    for (0..160) |i| {
+        if (i < 64 and i % 2 == 0) {
+            try expect(map.get(i) == null);
+        } else {
+            const value = map.get(i) orelse return error.MissingMapValue;
+            try eq(i, value.id);
+        }
+    }
+}
+
 test "managed list keeps a popped edge until the expression ends and reuses the slot" {
     const ambient = @import("ambient.zig");
     const List = @import("collections.zig").List(*Node);
