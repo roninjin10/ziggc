@@ -114,8 +114,14 @@ Small allocations use thread-owned span slots in all phases. Refills take the he
 
 ```sh
 zig build test
-zig build test example stress -Doptimize=ReleaseSafe
+zig build test example -Doptimize=ReleaseSafe
 bash tools/check-package.sh
+```
+
+Run the stress test and benchmarks on Linux with procfs mounted at `/proc`. The stress test reads `/proc/self/statm` and the benchmarks read `/proc/self/status` to measure memory use.
+
+```sh
+zig build stress -Doptimize=ReleaseSafe
 zig build bench -Doptimize=ReleaseFast -- gc 100000
 zig build bench -Doptimize=ReleaseFast -- gc-bg 100000
 zig build bench -Doptimize=ReleaseFast -- manual 100000
