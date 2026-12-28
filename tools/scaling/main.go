@@ -15,14 +15,26 @@ type node struct {
 	pad   [48]byte
 }
 
-func main() {
-	threads, e := strconv.Atoi(os.Args[1])
-	if e != nil {
-		panic(e)
+func parseCounts(args []string) (int, int, error) {
+	if len(args) != 2 {
+		return 0, 0, fmt.Errorf("usage: go-scale <mutators> <pairs-per-thread>")
 	}
-	n, e := strconv.Atoi(os.Args[2])
-	if e != nil {
-		panic(e)
+	threads, err := strconv.Atoi(args[0])
+	if err != nil || threads < 1 {
+		return 0, 0, fmt.Errorf("mutators must be a positive integer")
+	}
+	pairs, err := strconv.Atoi(args[1])
+	if err != nil || pairs < 1 {
+		return 0, 0, fmt.Errorf("pairs per thread must be a positive integer")
+	}
+	return threads, pairs, nil
+}
+
+func main() {
+	threads, n, err := parseCounts(os.Args[1:])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
 	}
 	var wg sync.WaitGroup
 	start := time.Now()
