@@ -128,3 +128,9 @@ zig build bench -Doptimize=ReleaseFast -- manual 100000
 ```
 
 See [Linux measurements](BENCHMARKS.md) for throughput, collector exclusion, memory use and [raw observations](benchmarks/linux-amd64.txt).
+
+## Verifying cycle collection
+
+Run `zig build test` with Zig 0.17.1. The [collector tests](src/tests.zig) keep one external root to a two-node cycle. After the first collection a weak handle can still acquire the second node. After releasing both the acquired handle and the last root, another collection makes `lock()` return `null` and the heap reports zero live objects.
+
+Update this guide when a linked test changes. [Smithers dependency checks](https://github.com/smithersai/action/blob/201f5da6e2334d60b13ad220f33c391a5403cbab/docs/impact.md)
