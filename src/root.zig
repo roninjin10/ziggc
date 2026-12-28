@@ -11,6 +11,7 @@ pub const Phase = runtime.Phase;
 test {
     _ = layout;
     _ = @import("tests.zig");
+    _ = @import("pool_model_test.zig");
 }
 
 pub const MCache = runtime.MCache;
