@@ -16,3 +16,23 @@ func TestParseCounts(t *testing.T) {
 		t.Fatalf("got %d mutators and %d pairs, error %v", threads, pairs, err)
 	}
 }
+
+func TestWideCounts(t *testing.T) {
+	if got := checksum(100_000); got != 4_999_950_000 {
+		t.Fatalf("default checksum = %d", got)
+	}
+	if got := checksum(5_000_000_001); got != 12_500_000_002_500_000_000 {
+		t.Fatalf("wide checksum = %d", got)
+	}
+	// The numerator is 2e19, outside the uint64 range.
+	rate, err := objectsPerSecond(10, 1_000_000_000, 400_000_000_000)
+	if err != nil || rate != 50_000_000 {
+		t.Fatalf("rate = %d, err = %v", rate, err)
+	}
+	if _, err := objectsPerSecond(10, 1_000_000_000, 1); err == nil {
+		t.Fatal("accepted a rate above uint64")
+	}
+	if _, err := objectsPerSecond(1, 1, 0); err == nil {
+		t.Fatal("accepted an empty timing interval")
+	}
+}
